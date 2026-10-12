@@ -24,6 +24,18 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <style>
     html { scroll-behavior: smooth; }
+    @keyframes wave {
+      0% { transform: rotate(0deg); }
+      25% { transform: rotate(15deg); }
+      50% { transform: rotate(-10deg); }
+      75% { transform: rotate(15deg); }
+      100% { transform: rotate(0deg); }
+    }
+    .wave-emoji {
+      display: inline-block;
+      animation: wave 1.5s ease-in-out;
+      transform-origin: 70% 70%;
+    }
   </style>
 </head>
 <body class="bg-white text-slate-950 antialiased min-h-screen flex items-center justify-center">
@@ -34,7 +46,7 @@
           <p class="mb-4 font-mono text-base text-accent">Hello there! I’m</p>
 
           <div class="inline-block">
-            <h1 class="text-4xl font-semibold leading-[0.98] tracking-[-0.045em] sm:text-5xl lg:text-[4.7rem]"><span>Diego de los </span><span class="whitespace-nowrap">Santos 👋</span></h1>
+            <h1 class="text-4xl font-semibold leading-[0.98] tracking-[-0.045em] sm:text-5xl lg:text-[4.7rem]"><span>Diego de los </span><span class="whitespace-nowrap">Santos <span class="wave-emoji">👋</span></span></h1>
 
             <div class="mt-2 grid w-full grid-cols-1 gap-1 font-mono text-base text-accent sm:grid-cols-2 sm:gap-4">
               <span>aka Santos</span>
