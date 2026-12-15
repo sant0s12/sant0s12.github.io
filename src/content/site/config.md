@@ -4,7 +4,7 @@ description: Diego de los Santos
 locale: en
 author:
   name: Diego de los Santos
-  url: https://santos.party
+  url: https://delossantos.ch
   avatar: /images/avatar.jpg
 headerLinks:
   - label: Now
@@ -27,7 +27,7 @@ browse:
       slug: years
       label: Years
 seo:
-  siteUrl: https://santos.party
+  siteUrl: https://delossantos.ch
 features:
   docs: false
   search: false
