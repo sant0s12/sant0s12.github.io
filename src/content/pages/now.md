@@ -7,7 +7,7 @@ advocacy and policy work. I think this is the most effective course of action un
 
 I plan to get a new org started together with some awesome people in Zurich to tackle this issue in Switzerland. The AI Summit is happening next year in Geneva, so we will try to use that as a concentrating point for our efforts.
 
-I'm also supporting the [open letter from Swiss academia on AI risk](https://swiss-academia-on-ai-risks.github.io/), which calls on the Federal Council to push for a global agreement on frontier AI ahead of that summit. It's collecting signatures from Swiss academics before going public.
+I'm also supporting the open letter from Swiss academia on AI risk, which calls on the Federal Council to push for a global agreement on frontier AI ahead of that summit. It's collecting signatures from Swiss academics before going public.
 
 ---
 
