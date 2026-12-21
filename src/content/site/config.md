@@ -1,6 +1,6 @@
 ---
 title: Diego de los Santos
-description: "Diego de los Santos (Santos) works on informing people about the existential risks from advanced AI, through advocacy and policy work in Switzerland. Based in Zürich, MSc Computer Science ETH Zurich."
+description: "Diego de los Santos works on informing people about the existential risks from advanced AI, through advocacy and policy work in Switzerland. Based in Zürich, MSc Computer Science ETH Zurich."
 locale: en
 author:
   name: Diego de los Santos
