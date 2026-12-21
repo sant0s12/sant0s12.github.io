@@ -47,8 +47,34 @@ const defaultTheme = siteConfig.theme?.default ?? "system";
 const analytics = siteConfig.analytics;
 const hasAnalytics = Boolean(analytics?.provider && analytics?.id);
 
+// Pages that exist in the theme but aren't used on this site: keep them out of search results
+const hiddenPrefixes = ["/posts", "/search", "/browse"];
+const noindex = hiddenPrefixes.some((p) => Astro.url.pathname === p || Astro.url.pathname.startsWith(p + "/"));
+
+const author = siteConfig.author;
+const person = {
+  "@type": "Person",
+  name: author?.name,
+  alternateName: "Santos",
+  url: author?.url ?? baseOrigin.href,
+  ...(author?.avatar ? { image: new URL(author.avatar, baseOrigin).href } : {}),
+  sameAs: (siteConfig.socialLinks ?? []).map((l) => l.url).filter((u) => u.startsWith("http")),
+  alumniOf: { "@type": "CollegeOrUniversity", name: "ETH Zurich" },
+  homeLocation: { "@type": "Place", name: "Zürich, Switzerland" },
+};
+
 const structuredData =
-  type === "article"
+  Astro.url.pathname === "/"
+    ? {
+        "@context": "https://schema.org",
+        "@type": "ProfilePage",
+        name: pageTitle,
+        description: pageDescription,
+        url: canonicalURL.href,
+        inLanguage: lang,
+        mainEntity: person,
+      }
+    : type === "article"
     ? {
         "@context": "https://schema.org",
         "@type": "BlogPosting",
@@ -80,6 +106,7 @@ const structuredData =
 <title>{pageTitle}</title>
 <meta name="description" content={pageDescription} />
 <link rel="canonical" href={canonicalURL} />
+{noindex && <meta name="robots" content="noindex" />}
 <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
 <link rel="icon" href="/favicon-192.png" type="image/png" sizes="192x192" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
@@ -112,7 +139,7 @@ const structuredData =
   <meta property="article:modified_time" content={updated.toISOString()} />
 )}
 
-<meta name="twitter:card" content={ogImageURL ? "summary_large_image" : "summary"} />
+<meta name="twitter:card" content="summary" />
 <meta name="twitter:url" content={canonicalURL} />
 <meta name="twitter:title" content={pageTitle} />
 <meta name="twitter:description" content={pageDescription} />

@@ -1,5 +1,6 @@
 ---
 title: Now
+description: "What Diego de los Santos is focused on now: AI safety advocacy and policy work in Switzerland ahead of the 2027 AI Summit in Geneva."
 ---
 
 I'm currently trying to get more involved in the AI Safety space through

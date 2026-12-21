@@ -1,5 +1,6 @@
 ---
 title: About
+description: "About Diego de los Santos: previous work in AI safety, including the Swiss AI Safety Days, and background in computer science at ETH Zurich."
 ---
 
 ## Previous work in AI Safety
