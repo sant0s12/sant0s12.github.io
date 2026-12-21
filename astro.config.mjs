@@ -34,7 +34,12 @@ export default defineConfig({
   experimental: {
     contentIntellisense: true,
   },
-  integrations: [mdx(), sitemap()],
+  integrations: [
+    mdx(),
+    sitemap({
+      filter: (page) => !/\/(posts|search|browse)(\/|$)/.test(new URL(page).pathname),
+    }),
+  ],
 
   markdown: {
     processor: satteri({
