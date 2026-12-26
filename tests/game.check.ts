@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { guessPorts, parsePublicAddress } from '../src/game/punch.ts';
 import {
   MAX_HP,
   WORLD,
@@ -54,5 +55,14 @@ assert.equal(cleanText({ toString: () => 'x' }, 10), '');
 
 const allow = rateLimiter(2, 1000);
 assert.deepEqual([allow(0), allow(1), allow(2), allow(1500)], [true, true, false, true]);
+
+// Port guessing stays in range, skips known ports and starts with the nearest.
+assert.deepEqual(guessPorts([5000], 4), [5001, 4999, 5002, 4998]);
+assert.ok(guessPorts([65535, 1024], 50).every((port) => port >= 1024 && port <= 65535));
+assert.deepEqual(
+  parsePublicAddress('a=candidate:1 1 udp 1677729535 203.0.113.5 4242 typ srflx raddr 0.0.0.0 rport 0'),
+  { ip: '203.0.113.5', port: 4242 },
+);
+assert.equal(parsePublicAddress('candidate:1 1 udp 2113937151 abc.local 4242 typ host'), null);
 
 console.log('✓ Game rules');

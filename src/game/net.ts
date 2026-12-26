@@ -1,5 +1,6 @@
 import type { RoomError } from 'trystero';
 import { gameConfig } from './config';
+import { punchingConnection, stunServers } from './punch';
 import { cleanText, parseShot, parseState, rateLimiter, type RemoteState } from './sim';
 
 export const NAME_LENGTH = 20;
@@ -14,6 +15,8 @@ type Handlers = {
   shot(id: string, shot: { x: number; y: number; angle: number }): void;
   death(id: string, killer: string): void;
   chat(id: string, text: string): void;
+  /** How many players we have found but not reached yet. */
+  attempts(count: number): void;
   error(error: RoomError): void;
 };
 
@@ -29,7 +32,17 @@ export async function connect(name: string, on: Handlers) {
   const identity = key ? await importUserIdentity(key) : ('none' as const);
   const selfIsHost = typeof identity === 'object' && hostId !== '' && identity.userId === hostId;
 
-  const room = joinRoom({ appId, identity, maxUsers: maxPlayers, turnConfig: turn }, roomId);
+  const room = joinRoom(
+    {
+      appId,
+      identity,
+      maxUsers: maxPlayers,
+      rtcConfig: { iceServers: stunServers },
+      rtcPolyfill: punchingConnection(on.attempts),
+      turnConfig: turn,
+    },
+    roomId,
+  );
   const names = room.makeAction<string>('name');
   const states = room.makeAction<number[]>('state');
   const shots = room.makeAction<number[]>('shot');
