@@ -1,0 +1,369 @@
+---
+import Base from "@/layouts/Base.astro";
+---
+
+<Base title="Play" description="A small browser space shooter with chat. Dogfight me, or whoever else is around.">
+  <h1>Dogfight</h1>
+  <p>
+    A small space shooter. Join, and I get a ping on my phone. If I'm around, I'll come and fight you.
+    Until then there's a bot.
+  </p>
+
+  <div id="game">
+    <div class="bar">
+      <span id="status" role="status">Not connected</span>
+      <span id="scores"></span>
+      <button type="button" id="leave">Leave</button>
+    </div>
+
+    <div id="stage" tabindex="-1" aria-label="Game arena">
+      <canvas id="arena"></canvas>
+      <form id="join">
+        <label for="name">Your name</label>
+        <input id="name" maxlength="20" autocomplete="nickname" placeholder="Optional" />
+        <div class="buttons">
+          <button type="submit" class="primary" value="online">Join</button>
+          <button type="submit" value="practice">Practice offline</button>
+        </div>
+        <p>Players connect directly to each other, so others in the arena can see your IP address.</p>
+      </form>
+      <button type="button" id="fire" tabindex="-1">Fire</button>
+    </div>
+
+    <div class="chat">
+      <ol id="chat-log" role="log" aria-label="Chat"></ol>
+      <form id="chat-form">
+        <input
+          id="chat-input"
+          maxlength="240"
+          autocomplete="off"
+          enterkeyhint="send"
+          aria-label="Chat message"
+          placeholder="Join to chat"
+          disabled
+        />
+        <button type="submit">Send</button>
+      </form>
+    </div>
+  </div>
+
+  <p class="help keyboard">
+    <kbd>←</kbd> <kbd>→</kbd> turn, <kbd>↑</kbd> thrust, <kbd>Space</kbd> fire, <kbd>Enter</kbd> chat,{" "}
+    <kbd>Esc</kbd> back to the ship. WASD works too.
+  </p>
+  <p class="help touch">
+    Drag anywhere in the arena to steer. A light push aims, a firm push also thrusts. Hold Fire to shoot.
+  </p>
+  <p class="help">
+    Missed me? Write to me on <a href="https://linkedin.com/in/diegodelossantosgausi">LinkedIn</a>.
+    Chat isn't stored anywhere.
+  </p>
+
+  <form id="host-setup" hidden>
+    <h2>Host setup</h2>
+    <p>
+      Leave the field empty to create a key, or paste an existing one to use it on this device. Keep the key
+      private. Only the public ID goes into <code>src/game/config.ts</code>.
+    </p>
+    <input id="host-key" type="password" autocomplete="off" aria-label="Host key" />
+    <button type="submit">Save key</button>
+    <button type="button" onclick="navigator.clipboard.writeText(document.getElementById('host-key').value)">
+      Copy key
+    </button>
+    <p id="host-id" role="status"></p>
+  </form>
+</Base>
+
+<script>
+  import "@/game/main";
+</script>
+
+<style is:global>
+  #game [hidden],
+  #host-setup[hidden] {
+    display: none;
+  }
+
+  #game,
+  #host-setup {
+    --control: 2.75rem;
+  }
+
+  #game {
+    display: flex;
+    flex-direction: column;
+    margin: 1.5rem 0;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--background);
+    overflow: hidden;
+  }
+
+  #game input,
+  #host-setup input {
+    /* Below 16px iOS zooms the page when the field gets focus. */
+    font: 16px var(--font-sans);
+    min-width: 0;
+    height: var(--control);
+    padding: 0 0.75rem;
+    color: var(--foreground);
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+
+  #game button,
+  #host-setup button {
+    font: 500 0.95rem var(--font-sans);
+    min-height: var(--control);
+    padding: 0 1rem;
+    color: var(--foreground);
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  #game button.primary {
+    color: var(--background);
+    background: var(--primary);
+    border-color: var(--primary);
+  }
+
+  #game :is(input, button):focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 1px;
+  }
+
+  #game .bar {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    min-height: var(--control);
+    padding: 0.25rem 0.75rem;
+    font: 0.8rem var(--font-mono);
+    border-bottom: 1px solid var(--border);
+  }
+
+  #game #scores {
+    flex: 1;
+    min-width: 0;
+    text-align: right;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  #game:not(.playing) #leave {
+    display: none;
+  }
+
+  #stage {
+    position: relative;
+    height: 460px;
+    outline: none;
+    overflow: hidden;
+  }
+
+  #game.playing #stage {
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  #arena {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  #join {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    display: grid;
+    gap: 0.5rem;
+    width: min(20rem, calc(100% - 2rem));
+    padding: 1.25rem;
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+
+  #join .buttons {
+    display: flex;
+    gap: 0.5rem;
+    margin-top: 0.25rem;
+  }
+
+  #join .buttons button {
+    flex: 1;
+    white-space: nowrap;
+  }
+
+  #join p {
+    margin: 0.25rem 0 0;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    color: var(--text-muted);
+  }
+
+  #game #fire {
+    display: none;
+    position: absolute;
+    right: 1.25rem;
+    bottom: 1.5rem;
+    width: 5.25rem;
+    height: 5.25rem;
+    padding: 0;
+    border-radius: 50%;
+    opacity: 0.85;
+    touch-action: none;
+  }
+
+  #game #fire.pressed {
+    color: var(--background);
+    background: var(--primary);
+  }
+
+  #game .chat {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--border);
+  }
+
+  #chat-log {
+    height: 8.5rem;
+    margin: 0;
+    padding: 0.5rem 0.75rem;
+    list-style: none;
+    font-size: 0.9rem;
+    line-height: 1.5;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+  }
+
+  #chat-log li {
+    margin: 0;
+  }
+
+  #chat-log .system {
+    color: var(--text-muted);
+  }
+
+  #chat-log .badge {
+    padding: 0 0.35rem;
+    font: 0.7rem var(--font-mono);
+    color: var(--background);
+    background: var(--primary);
+    border-radius: 4px;
+  }
+
+  #chat-form {
+    display: flex;
+    gap: 0.5rem;
+    padding: 0.5rem;
+  }
+
+  #chat-input {
+    flex: 1;
+  }
+
+  main .help {
+    font-size: 0.9rem;
+    color: var(--text-muted);
+  }
+
+  main .help.touch {
+    display: none;
+  }
+
+  #host-setup input {
+    width: 100%;
+    margin-bottom: 0.5rem;
+  }
+
+  #host-id {
+    overflow-wrap: anywhere;
+  }
+
+  /* Phones and tablets: on-screen controls, and the game fills the screen. */
+  @media (pointer: coarse) {
+    main .help.touch {
+      display: block;
+    }
+
+    main .help.keyboard {
+      display: none;
+    }
+
+    #game.playing #fire {
+      display: block;
+    }
+
+    html.in-arena,
+    html.in-arena body {
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+
+    #game.playing {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      height: 100vh;
+      height: 100dvh;
+      margin: 0;
+      border: 0;
+      border-radius: 0;
+    }
+
+    /* Chat sits above the arena, where the on-screen keyboard can't cover it. */
+    #game.playing .chat {
+      order: 1;
+      border-top: 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    #game.playing #chat-log {
+      height: 5.25rem;
+    }
+
+    #game.playing #stage {
+      order: 2;
+      flex: 1;
+      height: auto;
+      min-height: 0;
+    }
+  }
+
+  @media (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
+    #game.playing {
+      display: grid;
+      grid-template: auto minmax(0, 1fr) / 15rem minmax(0, 1fr);
+    }
+
+    #game.playing .bar {
+      grid-column: 1 / -1;
+    }
+
+    #game.playing .chat {
+      flex-direction: column-reverse;
+      border-right: 1px solid var(--border);
+      border-bottom: 0;
+      min-height: 0;
+    }
+
+    #game.playing #chat-log {
+      flex: 1;
+      height: auto;
+      min-height: 0;
+    }
+  }
+</style>

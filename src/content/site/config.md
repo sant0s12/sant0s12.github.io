@@ -11,7 +11,9 @@ headerLinks:
     url: /now
   - label: About
     url: /about
-footerLinks: []
+footerLinks:
+  - label: Play
+    url: /play
 socialLinks:
   - label: GitHub
     url: https://github.com/sant0s12
