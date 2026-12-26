@@ -55,6 +55,15 @@ export function isPublicAddress(ip: string) {
   );
 }
 
+/**
+ * Reads a public IPv4 address and port from an ICE candidate line. Browsers list
+ * a device without NAT as "host" and may leave out the "srflx" line for it.
+ */
+export function parsePublicAddress(line: string) {
+  const match = /candidate:\S+ 1 udp \d+ (\d+(?:\.\d+){3}) (\d+) typ (?:srflx|host)/i.exec(line);
+  return match && isPublicAddress(match[1]) ? { ip: match[1], port: Number(match[2]) } : null;
+}
+
 export function parseSwarmOffer(data: unknown): SwarmOffer | null {
   if (typeof data !== 'object' || data === null) return null;
   const { ufrag, pwd, ip, ports, pick } = data as Record<string, unknown>;
@@ -168,8 +177,8 @@ export function startSwarm(ip: string, options: Options) {
       if (strict) return resolve();
       setTimeout(resolve, 3000);
       pc.onicecandidate = ({ candidate }) => {
-        const match = /candidate:\S+ 1 udp \d+ \d+(?:\.\d+){3} (\d+) typ srflx/i.exec(candidate?.candidate ?? '');
-        if (match && candidate?.sdpMid) ports.set(candidate.sdpMid, Number(match[1]));
+        const address = parsePublicAddress(candidate?.candidate ?? '');
+        if (address && candidate?.sdpMid) ports.set(candidate.sdpMid, address.port);
         if (ports.size === GUESSING_LINES) resolve();
       };
     });
