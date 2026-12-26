@@ -1,0 +1,123 @@
+import type { RoomError } from 'trystero';
+import { gameConfig } from './config';
+import { cleanText, parseShot, parseState, rateLimiter, type RemoteState } from './sim';
+
+export const NAME_LENGTH = 20;
+export const CHAT_LENGTH = 240;
+const HOST_KEY = 'play-host-key';
+
+type Handlers = {
+  join(id: string, isHost: boolean): void;
+  leave(id: string): void;
+  name(id: string, name: string): void;
+  state(id: string, state: RemoteState): void;
+  shot(id: string, shot: { x: number; y: number; angle: number }): void;
+  death(id: string, killer: string): void;
+  chat(id: string, text: string): void;
+  error(error: RoomError): void;
+};
+
+const ignore = () => {};
+
+/** Loaded on demand, so nobody downloads the networking code without joining. */
+export async function connect(name: string, on: Handlers) {
+  const { joinRoom, importUserIdentity } = await import('trystero');
+  const { appId, roomId, maxPlayers, hostId, turn } = gameConfig;
+
+  // Only the host keeps an identity. Visitors get a new one on every visit.
+  const key = localStorage.getItem(HOST_KEY);
+  const identity = key ? await importUserIdentity(key) : ('none' as const);
+  const selfIsHost = typeof identity === 'object' && hostId !== '' && identity.userId === hostId;
+
+  const room = joinRoom({ appId, identity, maxUsers: maxPlayers, turnConfig: turn }, roomId);
+  const names = room.makeAction<string>('name');
+  const states = room.makeAction<number[]>('state');
+  const shots = room.makeAction<number[]>('shot');
+  const deaths = room.makeAction<string>('death');
+  const chats = room.makeAction<string>('chat');
+
+  const limits = new Map<string, { chat: (n: number) => boolean; shot: (n: number) => boolean }>();
+  const allow = (id: string, kind: 'chat' | 'shot') => {
+    let limit = limits.get(id);
+    if (!limit) limits.set(id, (limit = { chat: rateLimiter(6, 6000), shot: rateLimiter(12, 1000) }));
+    return limit[kind](performance.now());
+  };
+
+  names.onMessage((data, { peerId }) => {
+    if (allow(peerId, 'chat')) on.name(peerId, cleanText(data, NAME_LENGTH));
+  });
+  states.onMessage((data, { peerId }) => {
+    const state = parseState(data);
+    if (state) on.state(peerId, state);
+  });
+  shots.onMessage((data, { peerId }) => {
+    const shot = parseShot(data);
+    if (shot && allow(peerId, 'shot')) on.shot(peerId, shot);
+  });
+  deaths.onMessage((data, { peerId }) => {
+    if (typeof data === 'string' && allow(peerId, 'chat')) on.death(peerId, data);
+  });
+  chats.onMessage((data, { peerId }) => {
+    const text = cleanText(data, CHAT_LENGTH);
+    if (text && allow(peerId, 'chat')) on.chat(peerId, text);
+  });
+  room.onPeerJoin(({ peerId, userId }) => {
+    // Trystero has already checked that the peer owns the key behind userId.
+    on.join(peerId, hostId !== '' && userId === hostId);
+    names.send(name, { target: peerId }).catch(ignore);
+  });
+  room.onPeerLeave(({ peerId }) => {
+    limits.delete(peerId);
+    on.leave(peerId);
+  });
+  room.onError(on.error);
+
+  const { peerId: selfId } = await room.getSelf();
+
+  return {
+    selfId,
+    selfIsHost,
+    sendState: (state: number[]) => void states.send(state).catch(ignore),
+    sendShot: (x: number, y: number, angle: number) => void shots.send([x, y, angle]).catch(ignore),
+    sendDeath: (killer: string) => void deaths.send(killer).catch(ignore),
+    sendChat: (text: string) => void chats.send(text).catch(ignore),
+    leave: () => void room.leave().catch(ignore),
+  };
+}
+
+export type Connection = Awaited<ReturnType<typeof connect>>;
+
+/** Pushes "somebody joined" to the site owner's phone, at most every 10 minutes per browser. */
+export function alertOwner() {
+  const { ntfyTopic, alertHostname } = gameConfig;
+  if (!ntfyTopic || location.hostname !== alertHostname) return;
+  const last = Number(localStorage.getItem('play-alerted'));
+  if (Date.now() - last < 10 * 60_000) return;
+  fetch('https://ntfy.sh/', {
+    method: 'POST',
+    body: JSON.stringify({
+      topic: ntfyTopic,
+      title: 'Someone joined your arena',
+      message: 'Tap to play against them.',
+      tags: ['rocket'],
+      priority: 4,
+      click: `https://${alertHostname}/play`,
+    }),
+    referrerPolicy: 'no-referrer',
+    keepalive: true,
+  })
+    .then((response) => {
+      if (response.ok) localStorage.setItem('play-alerted', String(Date.now()));
+    })
+    .catch(ignore);
+}
+
+/** Creates or loads the host's secret key and returns it with its public ID. */
+export async function setHostKey(existing?: string) {
+  const { createUserIdentity, exportUserIdentity, importUserIdentity } = await import('trystero');
+  const identity = existing ? await importUserIdentity(existing) : await createUserIdentity();
+  const key = existing ?? exportUserIdentity(identity);
+  localStorage.setItem(HOST_KEY, key);
+  return { key, id: identity.userId };
+}
+export const getHostKey = () => localStorage.getItem(HOST_KEY);
