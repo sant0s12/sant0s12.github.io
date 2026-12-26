@@ -1,4 +1,5 @@
 import { alertOwner, connect, getHostKey, setHostKey, type Connection } from './net';
+import { checkNetwork } from './punch';
 import {
   MAX_HP,
   RESPAWN_TIME,
@@ -57,6 +58,7 @@ let lastFrame = 0;
 let lastSend = 0;
 let lastHud = 0;
 let unread = 0;
+let attempts = 0;
 
 const pageTitle = document.title;
 
@@ -110,7 +112,11 @@ function updateHud(now: number) {
     .map((row) => `${row.name} ${row.kills}`)
     .join(' · ');
   if (connection) {
-    statusText.textContent = here ? `${here + 1} pilots here` : 'Online, just you';
+    statusText.textContent = here
+      ? `${here + 1} pilots here`
+      : attempts
+        ? 'Found someone, connecting…'
+        : 'Online, just you';
   }
 }
 
@@ -127,6 +133,7 @@ async function start(online: boolean) {
   bullets = [];
   sparks = [];
   players = new Map();
+  attempts = 0;
   chatLog.replaceChildren();
   playing = true;
   joinForm.hidden = true;
@@ -184,13 +191,18 @@ async function start(online: boolean) {
         addLine(text, player);
         notifyHiddenTab();
       },
+      attempts(count) {
+        if (active()) attempts = count;
+      },
       error(error) {
         if (!active()) return;
         if (error.code === 'room-full') addLine('The arena is full right now. You can still fight the bot.');
         if (error.code === 'relay-failed') addLine("Can't reach the matchmaking relays. Trying again.");
         if (error.code === 'peer-connect-failed' && !peerProblemShown) {
           peerProblemShown = true;
-          addLine("Someone is here, but your networks won't connect directly. Another network may work.");
+          addLine(
+            "Someone is here, but your networks block a direct connection. If either of you is on mobile data or a VPN, try Wi-Fi without the VPN.",
+          );
         }
       },
     });
@@ -202,9 +214,24 @@ async function start(online: boolean) {
       alertOwner();
       addLine("I just got a ping that you're here. If I don't show up, write to me on LinkedIn.");
     }
+    void reportNetwork(active);
   } catch (error) {
     console.error(error);
     if (session === current) statusText.textContent = "Couldn't go online. You can still fight the bot";
+  }
+}
+
+/** Tells players when their own network is the problem. /play?debug always shows the result. */
+async function reportNetwork(active: () => boolean) {
+  const network = await checkNetwork().catch(() => null);
+  if (!network || !active()) return;
+  if (network.kind === 'strict') {
+    addLine('Your network makes direct connections hard. If nobody can reach you, try another Wi-Fi.');
+  } else if (network.kind === 'blocked') {
+    addLine('Your network seems to block direct connections. You can still fight the bot.');
+  }
+  if (new URLSearchParams(location.search).has('debug')) {
+    addLine(`Network check: ${network.kind}, IPv6 ${network.ipv6 ? 'yes' : 'no'}`);
   }
 }
 
