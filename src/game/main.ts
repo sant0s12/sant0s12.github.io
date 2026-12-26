@@ -231,7 +231,7 @@ async function reportNetwork(active: () => boolean) {
     addLine('Your network seems to block direct connections. You can still fight the bot.');
   }
   if (new URLSearchParams(location.search).has('debug')) {
-    addLine(`Network check: ${network.kind}, IPv6 ${network.ipv6 ? 'yes' : 'no'}`);
+    addLine(`Network check: ${network.kind}, IPv6 ${network.ipv6 ? 'yes' : 'no'} (${network.details})`);
   }
 }
 

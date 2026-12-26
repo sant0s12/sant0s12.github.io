@@ -7,22 +7,16 @@
  * often hand out ports from a small block though, so ports near the advertised
  * ones are worth trying. For routers that pick from the whole range, see swarm.ts.
  */
-import { isPublicAddress, parseSwarmOffer, startSwarm } from './swarm.ts';
+import { isPublicAddress, parsePublicAddress, parseSwarmOffer, startSwarm } from './swarm.ts';
 
 /** Several operators, because spotting a strict router takes two different servers. */
 export const stunServers: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun.nextcloud.com:3478' },
+  { urls: 'stun:stun.nextcloud.com:443' },
   { urls: 'stun:stun.sipgate.net:3478' },
 ];
 
 const GUESSES = 160;
-
-/** Reads a public IPv4 address and port from an ICE candidate line. */
-export function parsePublicAddress(line: string) {
-  const match = /candidate:\S+ 1 udp \d+ (\d+(?:\.\d+){3}) (\d+) typ srflx/i.exec(line);
-  return match ? { ip: match[1], port: Number(match[2]) } : null;
-}
 
 /** Ports closest to the ones already seen, nearest first. */
 export function guessPorts(seen: number[], count = GUESSES): number[] {
@@ -294,28 +288,57 @@ function remember(seen: Map<string, Set<number>>, { ip, port }: { ip: string; po
 
 const isStrict = (seen: Map<string, Set<number>>) => [...seen.values()].some((ports) => ports.size > 1);
 
-export type Network = { kind: 'open' | 'strict' | 'blocked'; ipv6: boolean };
+export type Network = { kind: 'open' | 'strict' | 'blocked'; ipv6: boolean; details: string };
+
+/** Judges a network by the ICE candidates that a browser found on it. */
+export function classifyNetwork(candidates: string[]): Omit<Network, 'details'> {
+  const seen = new Map<string, Set<number>>();
+  let ipv6 = false;
+  for (const line of candidates) {
+    const address = parsePublicAddress(line);
+    if (address) remember(seen, address);
+    // Public IPv6 addresses start with 2 or 3. They usually need no NAT, so browsers may only list them as "host".
+    if (/candidate:\S+ 1 udp \d+ [23][0-9a-f]{3}:\S+ \d+ typ (srflx|host)/i.test(line)) ipv6 = true;
+  }
+  return { kind: isStrict(seen) ? 'strict' : seen.size || ipv6 ? 'open' : 'blocked', ipv6 };
+}
 
 /** Finds out how reachable this device is, without contacting any player. */
 export async function checkNetwork(): Promise<Network> {
   const pc = new RTCPeerConnection({ iceServers: stunServers });
-  const seen = new Map<string, Set<number>>();
-  let ipv6 = false;
+  const candidates: string[] = [];
+  const errors = new Set<string>();
+  let finished = false;
   try {
     pc.createDataChannel('check');
+    pc.addEventListener('icecandidateerror', (event) => {
+      const { url, errorCode } = event as RTCPeerConnectionIceErrorEvent;
+      errors.add(`${url.replace(/^stun:|\?.*$/g, '')} ${errorCode}`);
+    });
     const done = new Promise<void>((resolve) => {
-      setTimeout(resolve, 5000);
-      pc.onicecandidate = ({ candidate }) => {
-        if (!candidate) return resolve();
-        const address = parsePublicAddress(candidate.candidate);
-        if (address) remember(seen, address);
-        else if (/ typ srflx/.test(candidate.candidate)) ipv6 = true;
-      };
+      setTimeout(resolve, 9000);
+      pc.addEventListener('icecandidate', ({ candidate }) => {
+        if (candidate?.candidate) candidates.push(candidate.candidate);
+      });
+      pc.addEventListener('icegatheringstatechange', () => {
+        if (pc.iceGatheringState !== 'complete') return;
+        finished = true;
+        resolve();
+      });
     });
     await pc.setLocalDescription(await pc.createOffer());
     await done;
   } finally {
     pc.close();
   }
-  return { kind: isStrict(seen) ? 'strict' : seen.size || ipv6 ? 'open' : 'blocked', ipv6 };
+  // Counts only, so that players can share this line without sharing addresses.
+  const count = (type: string) => candidates.filter((line) => line.includes(` typ ${type}`)).length;
+  const details = [
+    `${count('host')} local`,
+    `${count('srflx')} public`,
+    finished ? 'finished' : 'timed out',
+  ];
+  // Browsers report errors for some routes even when others work, so only show them if nothing did.
+  if (!count('srflx')) details.push(errors.size ? `errors: ${[...errors].join(', ')}` : 'no errors');
+  return { ...classifyNetwork(candidates), details: details.join('; ') };
 }

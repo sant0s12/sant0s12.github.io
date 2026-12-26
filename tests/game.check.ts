@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { guessPorts, parsePublicAddress } from '../src/game/punch.ts';
-import { parseSwarmOffer } from '../src/game/swarm.ts';
+import { classifyNetwork, guessPorts } from '../src/game/punch.ts';
+import { parsePublicAddress, parseSwarmOffer } from '../src/game/swarm.ts';
 import {
   MAX_HP,
   WORLD,
@@ -65,6 +65,15 @@ assert.deepEqual(
   { ip: '203.0.113.5', port: 4242 },
 );
 assert.equal(parsePublicAddress('candidate:1 1 udp 2113937151 abc.local 4242 typ host'), null);
+
+// Network check. Devices without NAT only list "host" addresses.
+const found = (address: string, port: number, type: string) => `candidate:1 1 udp 2113937151 ${address} ${port} typ ${type}`;
+const kindOf = (...lines: string[]) => classifyNetwork(lines).kind;
+assert.equal(kindOf(found('abc.local', 5000, 'host')), 'blocked');
+assert.equal(kindOf(found('192.168.1.4', 5000, 'host'), found('fd00::1', 5000, 'host')), 'blocked');
+assert.equal(kindOf(found('203.0.113.5', 5000, 'host')), 'open');
+assert.equal(kindOf(found('203.0.113.5', 5000, 'srflx'), found('203.0.113.5', 5001, 'srflx')), 'strict');
+assert.deepEqual(classifyNetwork([found('2a02:1210::5', 5000, 'host')]), { kind: 'open', ipv6: true });
 
 // Swarm offers come from other players: private targets and malformed data are refused.
 const swarmOffer = { ufrag: 'abcd1234', pwd: 'a'.repeat(24), ip: '203.0.113.5', ports: [4242] };
