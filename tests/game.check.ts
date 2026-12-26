@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { guessPorts, parsePublicAddress } from '../src/game/punch.ts';
+import { parseSwarmOffer } from '../src/game/swarm.ts';
 import {
   MAX_HP,
   WORLD,
@@ -64,5 +65,14 @@ assert.deepEqual(
   { ip: '203.0.113.5', port: 4242 },
 );
 assert.equal(parsePublicAddress('candidate:1 1 udp 2113937151 abc.local 4242 typ host'), null);
+
+// Swarm offers come from other players: private targets and malformed data are refused.
+const swarmOffer = { ufrag: 'abcd1234', pwd: 'a'.repeat(24), ip: '203.0.113.5', ports: [4242] };
+assert.deepEqual(parseSwarmOffer(swarmOffer), swarmOffer);
+for (const ip of ['10.0.0.1', '192.168.1.1', '127.0.0.1', '172.20.0.1', '169.254.1.1', '999.1.1.1', '1.1.1']) {
+  assert.equal(parseSwarmOffer({ ...swarmOffer, ip }), null);
+}
+assert.equal(parseSwarmOffer({ ...swarmOffer, ufrag: 'ab\r\na=x' }), null);
+assert.equal(parseSwarmOffer({ ...swarmOffer, ports: [80] }), null);
 
 console.log('✓ Game rules');

@@ -32,13 +32,18 @@ export async function connect(name: string, on: Handlers) {
   const identity = key ? await importUserIdentity(key) : ('none' as const);
   const selfIsHost = typeof identity === 'object' && hostId !== '' && identity.userId === hostId;
 
+  const certificate = await RTCPeerConnection.generateCertificate({
+    name: 'ECDSA',
+    namedCurve: 'P-256',
+  } as EcKeyGenParams);
+
   const room = joinRoom(
     {
       appId,
       identity,
       maxUsers: maxPlayers,
       rtcConfig: { iceServers: stunServers },
-      rtcPolyfill: punchingConnection(on.attempts),
+      rtcPolyfill: punchingConnection(certificate, on.attempts),
       turnConfig: turn,
     },
     roomId,
