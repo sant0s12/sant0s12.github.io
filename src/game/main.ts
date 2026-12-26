@@ -134,7 +134,7 @@ async function start(online: boolean) {
   document.documentElement.classList.add('in-arena');
   chatInput.disabled = !online;
   chatInput.placeholder = online ? 'Say something' : 'Join online to chat';
-  statusText.textContent = online ? 'Connecting…' : 'Practice against the bot';
+  statusText.textContent = online ? 'Connecting…' : 'Practice';
   stage.focus({ preventScroll: true });
   resize();
   lastFrame = performance.now();
