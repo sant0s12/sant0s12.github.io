@@ -1,5 +1,7 @@
 /** Pixel art, drawn from text grids and a bit of noise, so there are no image files. */
 
+import type { Pickup } from './sim';
+
 type Palette = Record<string, string>;
 type Sprite = { rows: string[]; palette: Palette };
 
@@ -197,9 +199,10 @@ export const putArrow = (ctx: Ctx, x: number, y: number, angle: number, tint: Ti
   put(ctx, `arrow ${tint.base}`, () => tinted(ARROW, tint), x, y, angle);
 
 const bolt: Palette = { y: '#ffe15a', o: '#f59a1c' };
-export function putCrate(ctx: Ctx, x: number, y: number, isRocket: boolean, tint: Tint) {
+export function putCrate(ctx: Ctx, x: number, y: number, pickup: Pickup, tint: Tint) {
   put(ctx, 'crate', () => ({ rows: CRATE, palette: wood }), x, y);
-  if (isRocket) putRocket(ctx, x, y, -Math.PI / 4, tint);
+  if (pickup === 'rocket') putRocket(ctx, x, y, -Math.PI / 4, tint);
+  else if (pickup === 'health') putHeart(ctx, x, y, true);
   else put(ctx, 'bolt', () => ({ rows: BOLT, palette: bolt }), x, y);
 }
 

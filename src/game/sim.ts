@@ -12,9 +12,16 @@ export const SHIELD_TIME = 1.5;
 export const MAX_ROCKETS = 3;
 export const ROCKET_DAMAGE = 3;
 export const ROCKET_RADIUS = 11;
-/** The first ones hold rockets, the rest boosts. */
-export const ROCKET_CRATES = 5;
-export const CRATES = 8;
+export type Pickup = 'rocket' | 'boost' | 'health';
+const PICKUPS: Pickup[] = [
+  ...Array<Pickup>(5).fill('rocket'),
+  ...Array<Pickup>(3).fill('boost'),
+  ...Array<Pickup>(3).fill('health'),
+];
+export const CRATES = PICKUPS.length;
+/** What a crate holds never changes, only where it is. */
+export const pickupOf = (crate: number) => PICKUPS[crate];
+export const HEAL = 2;
 export const CRATE_RADIUS = 14;
 export const CRATE_DELAY = 10;
 export const BOOST_TIME = 4;

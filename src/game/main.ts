@@ -20,9 +20,9 @@ import {
   CRATES,
   CRATE_DELAY,
   CRATE_RADIUS,
+  HEAL,
   MAX_HP,
   MAX_ROCKETS,
-  ROCKET_CRATES,
   ROCKET_DAMAGE,
   ROCKET_RADIUS,
   RESPAWN_TIME,
@@ -36,6 +36,7 @@ import {
   makeBullet,
   makeRocket,
   packState,
+  pickupOf,
   spawnShip,
   stepBullet,
   stepRocket,
@@ -44,6 +45,7 @@ import {
   wrap,
   type Bullet,
   type Controls,
+  type Pickup,
   type RemoteState,
   type Rocket,
   type Ship,
@@ -91,8 +93,7 @@ let rockets: Rocket[] = [];
 let carried = 0;
 let launched = 0;
 let botRocketIn = 0;
-let rocketHintShown = false;
-let boostHintShown = false;
+const hintsShown = new Set<Pickup>();
 /** `wait` is the time until the crate shows up at its new spot. */
 let crates: { round: number; wait: number }[] = [];
 let players = new Map<string, Player>();
@@ -217,8 +218,7 @@ async function start(online: boolean) {
   rockets = [];
   carried = 0;
   botRocketIn = 6;
-  rocketHintShown = false;
-  boostHintShown = false;
+  hintsShown.clear();
   // Everyone moves to the highest round, so players who meet agree on the spots.
   crates = Array.from({ length: CRATES }, () => ({ round: Math.floor(Math.random() * 1000), wait: 0 }));
   players = new Map();
@@ -553,23 +553,28 @@ function updateCrates(dt: number) {
       crate.wait -= dt;
       return;
     }
-    const isRocket = i < ROCKET_CRATES;
-    if (ship.respawn > 0 || (isRocket && carried >= MAX_ROCKETS)) return;
+    const pickup = pickupOf(i);
+    if (ship.respawn > 0) return;
+    // Leave it for somebody who can use it.
+    if (pickup === 'rocket' && carried >= MAX_ROCKETS) return;
+    if (pickup === 'health' && ship.hp >= MAX_HP) return;
     if (!touches(ship, crateSpot(i, crate.round), SHIP_RADIUS + CRATE_RADIUS)) return;
-    if (isRocket) carried += 1;
-    else ship.boost = BOOST_TIME;
+    if (pickup === 'rocket') carried += 1;
+    else if (pickup === 'boost') ship.boost = BOOST_TIME;
+    else ship.hp = Math.min(MAX_HP, ship.hp + HEAL);
     crate.round += 1;
     crate.wait = CRATE_DELAY;
     connection?.sendCrates(crates.map(({ round }) => round));
-    if (!isRocket) {
-      if (!boostHintShown) addLine('Boost! You fly much faster for a few seconds.');
-      boostHintShown = true;
-      return;
-    }
-    if (rocketHintShown) return;
-    rocketHintShown = true;
+    if (hintsShown.has(pickup)) return;
+    hintsShown.add(pickup);
     const touch = matchMedia('(pointer: coarse)').matches;
-    addLine(`You picked up a rocket. ${touch ? 'Tap Rocket' : 'Press E'} to launch it.`);
+    addLine(
+      {
+        rocket: `You picked up a rocket. ${touch ? 'Tap Rocket' : 'Press E'} to launch it.`,
+        boost: 'Boost! You fly much faster for a few seconds.',
+        health: `Repaired! You got up to ${HEAL} hearts back.`,
+      }[pickup],
+    );
   });
 }
 
@@ -810,8 +815,7 @@ function drawWorld(now: number) {
     if (crate.wait > 0) return;
     const spot = crateSpot(i, crate.round);
     const at = toScreen(spot.x, spot.y);
-    putCrate(pen, at.x, at.y + Math.round(Math.sin(now / 350 + i) * 1.5), i < ROCKET_CRATES, OWN);
-    if (Math.sin(now / 350 + i) > 0) putRing(pen, at.x, at.y, 14, i < ROCKET_CRATES ? OWN.light : '#ffe15a');
+    putCrate(pen, at.x, at.y + Math.round(Math.sin(now / 350 + i) * 1.5), pickupOf(i), OWN);
   });
   for (const spark of sparks) {
     const at = toScreen(spark.x, spark.y);
