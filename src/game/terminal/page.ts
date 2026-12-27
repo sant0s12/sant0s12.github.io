@@ -86,15 +86,26 @@ type Description = { type: string; sdp: string };
  */
 class NoDirectConnection extends EventTarget {
   static generateCertificate = async () => ({});
-  connectionState = 'new';
-  iceConnectionState = 'new';
-  iceGatheringState = 'complete';
-  signalingState = 'stable';
+  #closed = false;
+  #signaling = 'stable';
   #local: Description | null = null;
   #remote: Description | null = null;
   #ufrag = letters(8);
   #pwd = letters(24);
 
+  // Getters like in browsers, because punch.ts puts its own on top.
+  get connectionState() {
+    return this.#closed ? 'closed' : 'new';
+  }
+  get iceConnectionState() {
+    return this.connectionState;
+  }
+  get iceGatheringState() {
+    return 'complete';
+  }
+  get signalingState() {
+    return this.#closed ? 'closed' : this.#signaling;
+  }
   get localDescription() {
     return this.#local;
   }
@@ -107,20 +118,20 @@ class NoDirectConnection extends EventTarget {
   async setLocalDescription(wanted?: Description) {
     if (wanted?.type === 'rollback') {
       this.#local = null;
-      this.signalingState = 'stable';
+      this.#signaling = 'stable';
       return;
     }
-    const answers = this.signalingState === 'have-remote-offer';
+    const answers = this.#signaling === 'have-remote-offer';
     this.#local = { type: answers ? 'answer' : 'offer', sdp: this.#describe(answers) };
-    this.signalingState = answers ? 'stable' : 'have-local-offer';
+    this.#signaling = answers ? 'stable' : 'have-local-offer';
   }
   async setRemoteDescription(description: Description) {
     this.#remote = description;
-    this.signalingState = description.type === 'offer' ? 'have-remote-offer' : 'stable';
+    this.#signaling = description.type === 'offer' ? 'have-remote-offer' : 'stable';
   }
   async addIceCandidate() {}
   close() {
-    this.connectionState = this.iceConnectionState = this.signalingState = 'closed';
+    this.#closed = true;
   }
   #describe(answers: boolean) {
     const mid = (answers && /^a=mid:(\S+)/m.exec(this.#remote!.sdp)?.[1]) || '0';

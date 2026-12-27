@@ -218,4 +218,5 @@ export function serve() {
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, stop);
   // A mistake in an agent's code or one bad connection must not end the game.
   process.on('unhandledRejection', (error) => console.error(error));
+  process.on('uncaughtException', (error) => console.error(error));
 }
