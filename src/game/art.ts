@@ -16,21 +16,6 @@ export const tintOf = (hue: number, saturation = 65): Tint => ({
 });
 
 // Everything points right.
-const SHIP = [
-  '..aab..........',
-  '..babb.........',
-  '..bbbbb........',
-  'kggbbbbaa......',
-  'kGgaaaaaaaa....',
-  'kgGaaWWwaaaaG..',
-  'kgGbbWwwvbbbbGG',
-  'kgGbbwwvvbbbg..',
-  'kgkcccccccc....',
-  'kkkbbbbcc......',
-  '..bbbcc........',
-  '..bbcc.........',
-  '..ccc..........',
-];
 const ROCKET = [
   'cb.........',
   'bcb........',
@@ -73,45 +58,139 @@ function makeCanvas(width: number, height: number) {
   return { canvas, ctx: canvas.getContext('2d')! };
 }
 
-const STEPS = 32;
+const STEPS = 64;
 const cache = new Map<string, HTMLCanvasElement>();
 
-/** Turns a grid by whole pixels, then adds the outline, so it's crisp at every angle. */
+/** Turns a grid and adds an outline. Each pixel blends 4×4 samples, which smooths the edges. */
 function render({ rows, palette }: Sprite, angle: number) {
   const w = Math.max(...rows.map((row) => row.length));
   const h = rows.length;
+  const cells = Array.from({ length: h + 2 }, (_, y) =>
+    Array.from({ length: w + 2 }, (_, x) => {
+      const at = (cx: number, cy: number) => palette[rows[cy - 1]?.[cx - 1] ?? '.'];
+      return at(x, y) ?? ((at(x - 1, y) || at(x + 1, y) || at(x, y - 1) || at(x, y + 1)) && OUTLINE);
+    }),
+  );
+  const flat = makeCanvas(w + 2, h + 2);
+  cells.forEach((row, y) =>
+    row.forEach((color, x) => {
+      if (!color) return;
+      flat.ctx.fillStyle = color;
+      flat.ctx.fillRect(x, y, 1, 1);
+    }),
+  );
+  if (angle === 0) return flat.canvas;
+  const source = flat.ctx.getImageData(0, 0, w + 2, h + 2).data;
   const size = Math.ceil(Math.hypot(w, h)) + 3;
   const { canvas, ctx } = makeCanvas(size, size);
+  const image = ctx.createImageData(size, size);
   const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
-  const at = (x: number, y: number) => {
-    const dx = x + 0.5 - size / 2;
-    const dy = y + 0.5 - size / 2;
-    const color = rows[Math.floor(dy * cos - dx * sin + h / 2)]?.[Math.floor(dx * cos + dy * sin + w / 2)];
-    return color && color !== '.' ? palette[color] : undefined;
-  };
+  const SAMPLES = 4;
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const color = at(x, y) ?? ((at(x - 1, y) || at(x + 1, y) || at(x, y - 1) || at(x, y + 1)) && OUTLINE);
-      if (!color) continue;
-      ctx.fillStyle = color;
-      ctx.fillRect(x, y, 1, 1);
+      const sum = [0, 0, 0, 0];
+      for (let i = 0; i < SAMPLES * SAMPLES; i++) {
+        const dx = x + ((i % SAMPLES) + 0.5) / SAMPLES - size / 2;
+        const dy = y + (Math.floor(i / SAMPLES) + 0.5) / SAMPLES - size / 2;
+        const sx = Math.floor(dx * cos + dy * sin + w / 2 + 1);
+        const sy = Math.floor(dy * cos - dx * sin + h / 2 + 1);
+        if (sx < 0 || sy < 0 || sx >= w + 2 || sy >= h + 2) continue;
+        const from = (sy * (w + 2) + sx) * 4;
+        if (!source[from + 3]) continue;
+        for (let c = 0; c < 3; c++) sum[c] += source[from + c];
+        sum[3] += 1;
+      }
+      if (!sum[3]) continue;
+      const to = (y * size + x) * 4;
+      for (let c = 0; c < 3; c++) image.data[to + c] = sum[c] / sum[3];
+      image.data[to + 3] = (sum[3] / SAMPLES ** 2) * 255;
     }
   }
+  ctx.putImageData(image, 0, 0);
   return canvas;
 }
 
-function put(ctx: CanvasRenderingContext2D, key: string, sprite: () => Sprite, x: number, y: number, angle = 0) {
+function cached(key: string, angle: number, make: (angle: number) => HTMLCanvasElement) {
   const step = ((Math.round((angle / (Math.PI * 2)) * STEPS) % STEPS) + STEPS) % STEPS;
   const id = `${key} ${step}`;
   let image = cache.get(id);
-  if (!image) cache.set(id, (image = render(sprite(), (step / STEPS) * Math.PI * 2)));
+  if (!image) cache.set(id, (image = make((step / STEPS) * Math.PI * 2)));
+  return image;
+}
+
+function put(ctx: CanvasRenderingContext2D, key: string, sprite: () => Sprite, x: number, y: number, angle = 0) {
+  const image = cached(key, angle, (turned) => render(sprite(), turned));
   ctx.drawImage(image, Math.round(x - image.width / 2), Math.round(y - image.height / 2));
+}
+
+/** Points along one side of the ship, which is mirrored for the other. It flies to the right. */
+const WING = [[4, 1.5], [-3.5, 9], [-7.5, 9.5], [-5.5, 2]];
+const FIN = [[-3, 1], [-7, 4], [-9, 4], [-7.5, 1]];
+const HULL = [[11.5, 0], [6, 2.1], [-1, 3.1], [-7, 2.4], [-8, 0]];
+
+function renderShip(tint: Tint, angle: number) {
+  const size = 27;
+  const { canvas, ctx } = makeCanvas(size, size);
+  ctx.translate(size / 2, size / 2);
+  ctx.rotate(angle);
+  ctx.lineJoin = 'round';
+  const shape = (points: number[][], side: number) => {
+    ctx.beginPath();
+    for (const [x, y] of points) ctx.lineTo(x, y * side);
+    ctx.closePath();
+  };
+  const fill = (points: number[][], side: number, color: string) => {
+    shape(points, side);
+    ctx.fillStyle = color;
+    ctx.fill();
+  };
+  const box = (x: number, y: number, width: number, height: number, color: string) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y - height / 2, width, height);
+  };
+  // The outline goes first, behind everything.
+  ctx.strokeStyle = ctx.fillStyle = OUTLINE;
+  ctx.lineWidth = 2;
+  for (const side of [1, -1]) {
+    for (const part of [WING, HULL, FIN]) {
+      shape(part, side);
+      ctx.stroke();
+    }
+    ctx.fillRect(-10, side * 3.6 - 2.2, 6, 4.4);
+    ctx.fillRect(-7, side * 8.8 - 1.7, 11, 3.4);
+  }
+  for (const side of [1, -1]) {
+    // Light comes from the top left, so the sides change places as the ship turns.
+    const lit = (Math.sin(angle) - Math.cos(angle)) * side * Math.SQRT1_2;
+    const wing = lit > 0.35 ? tint.light : lit > -0.35 ? tint.base : tint.dark;
+    fill(WING, side, wing);
+    // A stripe across the wing
+    fill([[0.3, 5.2], [-1.4, 6.9], [-6.9, 7.3], [-6.4, 5.4]], side, lit > 0 ? '#f4f6ff' : '#aeb5cc');
+    box(-6, side * 8.8, 9, 1.5, lit > 0 ? metal.G : metal.g);
+    box(-9, side * 3.6, 5, 2.6, lit > 0 ? metal.g : metal.k);
+    box(-9.2, side * 3.6, 1.4, 2.6, '#ff9d3c');
+    fill(HULL, side, lit > 0 ? tint.light : tint.base);
+    fill([[11.5, 0], [7.2, 1.7], [7.2, 0]], side, lit > 0 ? '#f4f6ff' : metal.G);
+  }
+  box(-7, 0, 5, 1.2, tint.dark);
+  ctx.fillStyle = OUTLINE;
+  ctx.beginPath();
+  ctx.ellipse(2.4, 0, 3.9, 2, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = metal.w;
+  ctx.beginPath();
+  ctx.ellipse(2.4, 0, 3.1, 1.4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  box(3, 0, 1.7, 1.3, '#fff');
+  return canvas;
 }
 
 type Ctx = CanvasRenderingContext2D;
 
-export const putShip = (ctx: Ctx, x: number, y: number, angle: number, tint: Tint) =>
-  put(ctx, `ship ${tint.base}`, () => tinted(SHIP, tint), x, y, angle);
+export function putShip(ctx: Ctx, x: number, y: number, angle: number, tint: Tint) {
+  const image = cached(`ship ${tint.base}`, angle, (turned) => renderShip(tint, turned));
+  ctx.drawImage(image, Math.round(x - image.width / 2), Math.round(y - image.height / 2));
+}
 export const putRocket = (ctx: Ctx, x: number, y: number, angle: number, tint: Tint) =>
   put(ctx, `rocket ${tint.base}`, () => tinted(ROCKET, tint), x, y, angle);
 export const putArrow = (ctx: Ctx, x: number, y: number, angle: number, tint: Tint) =>
@@ -140,14 +219,13 @@ export function putSlot(ctx: Ctx, x: number, y: number, size: number) {
   ctx.fillRect(x + 2, y + 2, size - 3, size - 3);
 }
 
-/** A circle of single pixels. `part` draws only that share of it, clockwise from the top. */
+/** A thin circle. `part` draws only that share of it, clockwise from the top. */
 export function putRing(ctx: Ctx, x: number, y: number, radius: number, color: string, part = 1) {
-  ctx.fillStyle = color;
-  const count = Math.ceil(radius * 8);
-  for (let i = 0; i < count * part; i++) {
-    const angle = (i / count) * Math.PI * 2 - Math.PI / 2;
-    ctx.fillRect(Math.round(x + Math.cos(angle) * radius), Math.round(y + Math.sin(angle) * radius), 1, 1);
-  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.arc(x, y, radius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * part);
+  ctx.stroke();
 }
 
 export function putBar(ctx: Ctx, x: number, y: number, share: number) {
@@ -192,8 +270,30 @@ function seeded(seed: number) {
   };
 }
 
+/** Makes the outer corners of the steps along an edge see-through, so curves look smooth. */
+function soften({ canvas, ctx }: ReturnType<typeof makeCanvas>) {
+  const { width, height } = canvas;
+  const image = ctx.getImageData(0, 0, width, height);
+  const solid = image.data.filter((_, i) => i % 4 === 3);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (!solid[y * width + x]) continue;
+      let around = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const [nx, ny] = [x + dx, y + dy];
+          if (nx >= 0 && ny >= 0 && nx < width && ny < height && solid[ny * width + nx]) around += 1;
+        }
+      }
+      image.data[(y * width + x) * 4 + 3] = Math.min(1, around / 6.5) * 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
 /** Fades scenery into the sky, so it isn't mistaken for something to avoid. */
 function addHaze({ canvas, ctx }: ReturnType<typeof makeCanvas>, haze: number) {
+  soften({ canvas, ctx });
   ctx.globalCompositeOperation = 'source-atop';
   ctx.globalAlpha = haze;
   ctx.fillStyle = '#251e55';
@@ -304,6 +404,7 @@ function paintMoon() {
       ctx.fillRect(x, y, 1, 1);
     }
   }
+  soften({ canvas, ctx });
   return canvas;
 }
 

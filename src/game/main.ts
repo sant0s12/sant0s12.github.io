@@ -743,7 +743,7 @@ type Drawable = { angle: number; hp: number; thrusting: boolean; boost?: number;
 function drawFlame(at: Point, angle: number, from: number, length: number) {
   for (let i = 0; i < length; i++) {
     const reach = from + i;
-    const wobble = (Math.random() - 0.5) * 2;
+    const wobble = Math.random() - 0.5;
     const x = Math.round(at.x - Math.cos(angle) * reach - Math.sin(angle) * wobble);
     const y = Math.round(at.y - Math.sin(angle) * reach + Math.cos(angle) * wobble);
     const size = i < length * 0.6 ? 2 : 1;
@@ -755,12 +755,16 @@ function drawFlame(at: Point, angle: number, from: number, length: number) {
 function drawShip(at: Point, look: Drawable, tint: Tint, shielded: boolean, name = '') {
   if (look.thrusting) {
     const boosting = look.boosting || (look.boost ?? 0) > 0;
-    drawFlame(at, look.angle, 8, (boosting ? 13 : 5) + Math.random() * 4);
+    // One flame per engine
+    for (const side of [-3.6, 3.6]) {
+      const engine = { x: at.x - Math.sin(look.angle) * side, y: at.y + Math.cos(look.angle) * side };
+      drawFlame(engine, look.angle, 10, (boosting ? 12 : 4) + Math.random() * 4);
+    }
   }
   putShip(pen, at.x, at.y, look.angle, tint);
-  if (shielded) putRing(pen, at.x, at.y, 13, tint.light);
-  if (look.hp < MAX_HP) putBar(pen, at.x, at.y + 15, look.hp / MAX_HP);
-  if (name) labels.push({ text: name, x: at.x, y: at.y - 16, size: 19, color: tint.light });
+  if (shielded) putRing(pen, at.x, at.y, 15, tint.light);
+  if (look.hp < MAX_HP) putBar(pen, at.x, at.y + 17, look.hp / MAX_HP);
+  if (name) labels.push({ text: name, x: at.x, y: at.y - 18, size: 19, color: tint.light });
 }
 
 /** Arrow at the edge of the view that points to something outside it. */
@@ -820,9 +824,13 @@ function drawWorld(now: number) {
     const at = toScreen(bullet.x, bullet.y);
     const angle = Math.atan2(bullet.vy, bullet.vx);
     const colors = bullet.owner === selfId ? ['#fff', '#8be9ff', '#3b8fc0'] : ['#fff', '#ff9d7a', '#d8402f'];
-    for (let i = 4; i >= 0; i--) {
-      pen.fillStyle = colors[Math.ceil(i / 2)];
-      pen.fillRect(Math.round(at.x - Math.cos(angle) * i), Math.round(at.y - Math.sin(angle) * i), 2, 2);
+    pen.lineWidth = 2;
+    for (const [i, color] of [...colors.entries()].reverse()) {
+      pen.strokeStyle = color;
+      pen.beginPath();
+      pen.moveTo(at.x - Math.cos(angle) * i * 2.2, at.y - Math.sin(angle) * i * 2.2);
+      pen.lineTo(at.x - Math.cos(angle) * (i + 1) * 2.2, at.y - Math.sin(angle) * (i + 1) * 2.2);
+      pen.stroke();
     }
   }
   for (const rocket of rockets) {
@@ -851,7 +859,7 @@ function drawWorld(now: number) {
   if (ship.respawn <= 0) {
     drawShip(middle, ship, OWN, ship.shield > 0);
     // Shrinks as the boost runs out
-    if (ship.boost > 0) putRing(pen, middle.x, middle.y, 18, '#ffb02e', ship.boost / BOOST_TIME);
+    if (ship.boost > 0) putRing(pen, middle.x, middle.y, 19, '#ffb02e', ship.boost / BOOST_TIME);
   } else {
     labels.push({ text: 'Shot down. Back in a moment', ...middle, size: 28, color: '#ff8a8a' });
   }
