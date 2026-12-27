@@ -192,87 +192,102 @@ function seeded(seed: number) {
   };
 }
 
-const TILE = 6;
-type Block = 'grass' | 'dirt' | 'stone' | 'gold';
-const BLOCKS: Record<Block, [string, string, string]> = {
-  grass: ['#8a5f3f', '#a3744e', '#6d4930'],
-  dirt: ['#8a5f3f', '#a3744e', '#6d4930'],
-  stone: ['#77798a', '#9294a5', '#5a5c6d'],
-  gold: ['#77798a', '#f2c94c', '#5a5c6d'],
-};
-
-/** A floating island of blocks. `haze` (0..1) fades it into the sky. */
-function paintIsland(seed: number, columns: number, haze: number) {
-  const random = seeded(seed);
-  const top = 6;
-  const rows = top + 4 + Math.ceil(columns / 3);
-  const { canvas, ctx } = makeCanvas(columns * TILE + 2, rows * TILE + 2);
-  const dot = (x: number, y: number, color: string, w = 1, h = 1) => {
-    ctx.fillStyle = color;
-    ctx.fillRect(x + 1, y + 1, w, h);
-  };
-  const grid: (Block | undefined)[][] = Array.from({ length: rows }, () => []);
-  const ground: number[] = [];
-  let surface = top;
-  for (let x = 0; x < columns; x++) {
-    if (random() < 0.35) surface = Math.min(top + 1, Math.max(top - 1, surface + (random() < 0.5 ? -1 : 1)));
-    ground[x] = surface;
-    const middle = 1 - Math.abs((x + 0.5) / columns - 0.5) * 2;
-    const depth = 1 + Math.round(middle * (columns / 3) + random() * 1.4);
-    for (let i = 0; i < depth && surface + i < rows; i++) {
-      const rocky = i > 1 + random() * 2;
-      grid[surface + i][x] = i === 0 ? 'grass' : !rocky ? 'dirt' : random() < 0.12 ? 'gold' : 'stone';
-    }
-  }
-
-  // A tree or two
-  for (let x = 2; x < columns - 2; x += 4 + Math.floor(random() * 4)) {
-    const px = x * TILE + 2;
-    const base = ground[x] * TILE;
-    const height = 12 + Math.floor(random() * 7);
-    dot(px - 1, base - height, OUTLINE, 4, height);
-    dot(px, base - height, '#8f6540', 2, height);
-    dot(px + 1, base - height, '#6b4a2e', 1, height);
-    const leaves = 7;
-    const cy = base - height;
-    for (const [grow, colors] of [[1, [OUTLINE]], [0, ['#2f8f3e', '#3fae4c', '#57c95c']]] as const) {
-      for (let dy = -leaves - 1; dy <= leaves; dy++) {
-        for (let dx = -leaves - 1; dx <= leaves + 1; dx++) {
-          const edge = leaves - 0.6 + grow + Math.sin(dx * 1.9 + dy * 1.3 + x) * 0.7;
-          if (Math.hypot(dx, dy * 1.2) > edge || cy + dy < 0) continue;
-          const light = colors.length === 1 ? 0 : dy - dx * 0.4 < -2 ? 2 : random() < 0.25 ? 0 : 1;
-          dot(px + dx, cy + dy, colors[light] ?? colors[0]);
-        }
-      }
-    }
-  }
-
-  for (let y = 0; y < rows; y++) {
-    for (let x = 0; x < columns; x++) {
-      const block = grid[y][x];
-      if (!block) continue;
-      const [base, light, dark] = BLOCKS[block];
-      const [px, py] = [x * TILE, y * TILE];
-      dot(px, py, base, TILE, TILE);
-      for (let i = 0; i < 5; i++) {
-        const color = random() < (block === 'gold' ? 0.75 : 0.5) ? light : dark;
-        dot(px + Math.floor(random() * (TILE - 1)), py + Math.floor(random() * TILE), color, random() < 0.5 ? 2 : 1, 1);
-      }
-      if (!grid[y - 1]?.[x]) dot(px, py - 1, OUTLINE, TILE, 1);
-      if (!grid[y + 1]?.[x]) dot(px, py + TILE, OUTLINE, TILE, 1);
-      if (!grid[y][x - 1]) dot(px - 1, py, OUTLINE, 1, TILE);
-      if (!grid[y][x + 1]) dot(px + TILE, py, OUTLINE, 1, TILE);
-      if (block !== 'grass') continue;
-      dot(px, py, '#3fae4c', TILE, 2);
-      dot(px, py, '#7be06a', TILE, 1);
-      for (let i = 0; i < TILE; i += 2) if (random() < 0.6) dot(px + i, py + 2, '#2f8f3e');
-    }
-  }
+/** Fades scenery into the sky, so it isn't mistaken for something to avoid. */
+function addHaze({ canvas, ctx }: ReturnType<typeof makeCanvas>, haze: number) {
   ctx.globalCompositeOperation = 'source-atop';
   ctx.globalAlpha = haze;
   ctx.fillStyle = '#251e55';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   return canvas;
+}
+
+/** From light to dark. */
+const ROCKS = [
+  ['#b4b3c4', '#8f8ea3', '#6b6a80', '#4b4a60'],
+  ['#c09a7d', '#997459', '#735241', '#50382f'],
+  ['#9aa6c9', '#7480a8', '#545e85', '#3b4263'],
+];
+const CRYSTALS = ['#7df0e0', '#f2c94c', '#e58bff'];
+
+/** Light comes from the top left, like on the moon. */
+function paintAsteroid(seed: number, radius: number, haze: number) {
+  const random = seeded(seed);
+  const size = Math.ceil(radius * 2.8) + 2;
+  const layer = makeCanvas(size, size);
+  const { ctx } = layer;
+  const middle = size / 2;
+  const colors = ROCKS[Math.floor(random() * ROCKS.length)];
+  const crystal = CRYSTALS[Math.floor(random() * CRYSTALS.length)];
+  const bumps = [2, 3, 5, 7].map((waves) => ({ waves, height: (0.22 * random()) / Math.sqrt(waves), turn: random() * 7 }));
+  const stretch = 0.65 + random() * 0.35;
+  const inside = (x: number, y: number) => {
+    const dx = x + 0.5 - middle;
+    const dy = (y + 0.5 - middle) / stretch;
+    const angle = Math.atan2(dy, dx);
+    const edge = bumps.reduce((sum, { waves, height, turn }) => sum + height * Math.sin(angle * waves + turn), 1);
+    return Math.hypot(dx, dy) < radius * edge;
+  };
+  const craters = Array.from({ length: 2 + Math.floor(radius / 5) }, () => ({
+    x: middle + (random() - 0.5) * radius * 1.3,
+    y: middle + (random() - 0.5) * radius * 1.3 * stretch,
+    r: 1.5 + random() * radius * 0.2,
+  }));
+  const hasCrystals = random() < 0.4;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (!inside(x, y)) {
+        if (!inside(x - 1, y) && !inside(x + 1, y) && !inside(x, y - 1) && !inside(x, y + 1)) continue;
+        ctx.fillStyle = OUTLINE;
+      } else {
+        let shade = 1.4 + (x - middle + (y - middle) / stretch) / radius + (random() - 0.5) * 0.7;
+        for (const { x: cx, y: cy, r } of craters) {
+          const distance = Math.hypot(x - cx, y - cy);
+          // The far wall of a crater catches the light.
+          if (distance < r) shade += x - cx + y - cy > r * 0.5 ? -0.8 : 1.1;
+        }
+        ctx.fillStyle = colors[Math.max(0, Math.min(3, Math.floor(shade)))];
+        if (hasCrystals && random() < 0.03) ctx.fillStyle = crystal;
+      }
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+  return addHaze(layer, haze);
+}
+
+const PLANETS = [
+  { colors: ['#f6c48a', '#e29a5f', '#b96a4c', '#7c4344'], ring: '#e8d3a8' },
+  { colors: ['#8fe3d2', '#4fb3b5', '#34788f', '#27476b'], ring: '' },
+  { colors: ['#f2a3c7', '#cf6aa6', '#8f4489', '#572c66'], ring: '' },
+  { colors: ['#b9d0ff', '#7f9ae6', '#5564b8', '#383d80'], ring: '#c9c0ea' },
+];
+
+function paintPlanet(kind: number, radius: number, haze: number) {
+  const { colors, ring } = PLANETS[kind % PLANETS.length];
+  const size = radius * 4 + 2;
+  const layer = makeCanvas(size, size);
+  const { ctx } = layer;
+  const middle = size / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = x + 0.5 - middle;
+      const dy = y + 0.5 - middle;
+      const distance = Math.hypot(dx, dy);
+      // A tilted ring: its lower half passes in front of the planet.
+      const across = dy - dx * 0.3;
+      const reach = Math.hypot(dx, across * 3.6) / radius;
+      const onRing = ring && reach > 1.35 && reach < 1.85 && Math.abs(reach - 1.62) > 0.05;
+      if (onRing && (across > 0 || distance > radius)) {
+        ctx.fillStyle = ring;
+      } else if (distance <= radius) {
+        const bands = Math.sin(dy * 0.7 + Math.sin(dx * 0.25 + kind) * 1.2) * 0.35;
+        const dither = (DITHER[(y % 4) * 4 + (x % 4)] / 16 - 0.5) * 0.8;
+        const shade = 1.5 + ((dx + dy) / radius) * 1.1 + bands + dither;
+        ctx.fillStyle = colors[Math.max(0, Math.min(3, Math.floor(shade)))];
+      } else continue;
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+  return addHaze(layer, haze);
 }
 
 function paintMoon() {
@@ -300,18 +315,19 @@ function makeScenery() {
   const random = seeded(7);
   const spread = <T>(count: number, make: (i: number) => T) =>
     Array.from({ length: count }, (_, i) => ({ x: random() * PERIOD, y: random() * PERIOD, item: make(i) }));
-  // On a loose grid, so islands neither overlap nor leave big gaps.
-  const islands = (cells: number, haze: number, smallest: number) =>
+  // On a loose grid, so things neither overlap nor leave big gaps.
+  const scatter = (cells: number, paint: (i: number) => HTMLCanvasElement) =>
     Array.from({ length: cells * cells }, (_, i) => ({
-      x: ((i % cells) + 0.1 + random() * 0.45) * (PERIOD / cells),
-      y: (Math.floor(i / cells) + 0.1 + random() * 0.55) * (PERIOD / cells),
-      item: paintIsland(i * 31 + cells, smallest + Math.floor(random() * 7), haze),
+      x: ((i % cells) + 0.1 + random() * 0.5) * (PERIOD / cells),
+      y: (Math.floor(i / cells) + 0.1 + random() * 0.5) * (PERIOD / cells),
+      item: paint(i),
     }));
   return {
     stars: spread(420, () => ({ color: ['#fff', '#cfd3ff', '#8f8fce', '#8f8fce'][Math.floor(random() * 4)], big: random() < 0.07 })),
     moon: paintMoon(),
-    far: islands(5, 0.72, 5),
-    near: islands(3, 0.45, 9),
+    planets: scatter(2, (i) => paintPlanet(i, 12 + Math.floor(random() * 12), 0.3)),
+    far: scatter(6, (i) => paintAsteroid(i + 100, 4 + random() * 7, 0.6)),
+    near: scatter(4, (i) => paintAsteroid(i + 200, 9 + random() * 13, 0.4)),
   };
 }
 
@@ -322,7 +338,7 @@ const mod = (n: number) => ((n % PERIOD) + PERIOD) % PERIOD;
 /** `cameraX` and `cameraY` are in pixels and don't wrap. */
 export function putScenery(ctx: Ctx, width: number, height: number, cameraX: number, cameraY: number, now: number) {
   scenery ??= makeScenery();
-  const { stars, moon, far, near } = scenery;
+  const { stars, moon, planets, far, near } = scenery;
   for (const { x, y, item } of stars) {
     const sx = Math.round(mod(x - cameraX * 0.08));
     const sy = Math.round(mod(y - cameraY * 0.08));
@@ -335,7 +351,7 @@ export function putScenery(ctx: Ctx, width: number, height: number, cameraX: num
     }
   }
   ctx.drawImage(moon, Math.round(width * 0.72), Math.round(height * 0.14));
-  for (const [layer, speed] of [[far, 0.22], [near, 0.45]] as const) {
+  for (const [layer, speed] of [[planets, 0.12], [far, 0.22], [near, 0.45]] as const) {
     for (const { x, y, item } of layer) {
       const sx = Math.round(mod(x - cameraX * speed)) - MARGIN;
       const sy = Math.round(mod(y - cameraY * speed)) - MARGIN;
