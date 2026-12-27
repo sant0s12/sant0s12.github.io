@@ -12,6 +12,7 @@ import Base from "@/layouts/Base.astro";
   <div id="game">
     <div class="bar">
       <span id="status" role="status">Not connected</span>
+      <span id="route" hidden></span>
       <span id="scores"></span>
       <button type="button" id="leave">Leave</button>
     </div>
@@ -144,6 +145,20 @@ import Base from "@/layouts/Base.astro";
     padding: 0.25rem 0.75rem;
     font: 0.8rem var(--font-mono);
     border-bottom: 1px solid var(--border);
+  }
+
+  #game #status {
+    white-space: nowrap;
+  }
+
+  #game #route {
+    margin-left: -0.5rem;
+    padding: 0.1rem 0.5rem;
+    font-size: 0.7rem;
+    color: var(--text-muted);
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 999px;
   }
 
   #game #scores {

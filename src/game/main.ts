@@ -21,7 +21,7 @@ import {
   type Ship,
 } from './sim';
 
-type Player = { name: string; isHost: boolean; hue: number; state: RemoteState | null; seen: number };
+type Player = { name: string; isHost: boolean; relayed: boolean; hue: number; state: RemoteState | null; seen: number };
 type Spark = { x: number; y: number; vx: number; vy: number; life: number };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -32,6 +32,7 @@ const ctx = canvas.getContext('2d')!;
 const joinForm = $<HTMLFormElement>('join');
 const nameInput = $<HTMLInputElement>('name');
 const statusText = $('status');
+const routePill = $('route');
 const scores = $('scores');
 const chatLog = $('chat-log');
 const chatForm = $<HTMLFormElement>('chat-form');
@@ -96,6 +97,13 @@ function notifyHiddenTab() {
 const nameOf = (id: string) =>
   id === selfId ? selfName : id === BOT ? 'Bot' : (players.get(id)?.name ?? 'Someone');
 
+/** Shows whether players are connected directly or through relays. */
+function showRoute() {
+  const relayed = [...players.values()].filter((player) => player.relayed).length;
+  routePill.hidden = players.size === 0;
+  routePill.textContent = relayed === 0 ? 'Direct' : relayed === players.size ? 'Relay' : 'Mixed';
+}
+
 const isHere = (player: Player, now: number) => player.state !== null && now - player.seen < AWAY_AFTER;
 
 function updateHud(now: number) {
@@ -107,6 +115,7 @@ function updateHud(now: number) {
     if (present) here += 1;
     rows.push({ name: player.name + (present ? '' : ' (away)'), kills: player.state?.kills ?? 0 });
   }
+  showRoute();
   scores.textContent = rows
     .sort((a, b) => b.kills - a.kills)
     .map((row) => `${row.name} ${row.kills}`)
@@ -157,7 +166,7 @@ async function start(online: boolean) {
         if (relayed) {
           addLine("Your networks block a direct connection, so this runs over public relays, encrypted. Expect some lag.");
         }
-        players.set(id, { name: 'Someone', isHost, hue: hueOf(id), state: null, seen: 0 });
+        players.set(id, { name: 'Someone', isHost, relayed, hue: hueOf(id), state: null, seen: 0 });
         notifyHiddenTab();
       },
       leave(id) {
@@ -243,6 +252,7 @@ function leave() {
   chatInput.disabled = true;
   statusText.textContent = 'Not connected';
   scores.textContent = '';
+  routePill.hidden = true;
   releaseControls();
   resize();
   draw(performance.now());
