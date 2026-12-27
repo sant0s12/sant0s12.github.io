@@ -7,6 +7,7 @@
  * often hand out ports from a small block though, so ports near the advertised
  * ones are worth trying. For routers that pick from the whole range, see swarm.ts.
  */
+import { Tunnel, type TunnelKey } from './tunnel.ts';
 import { isPublicAddress, parsePublicAddress, parseSwarmOffer, startSwarm } from './swarm.ts';
 
 /** Several operators, because spotting a strict router takes two different servers. */
@@ -60,7 +61,8 @@ class Channel extends EventTarget {
   }
 
   /** Uses an open channel from now on. */
-  attach(real: RTCDataChannel) {
+  attach(channel: RTCDataChannel | Tunnel) {
+    const real = channel as RTCDataChannel;
     if (this.#real || this.#closed) return;
     this.#real = real;
     real.binaryType = 'arraybuffer';
@@ -94,14 +96,19 @@ class Channel extends EventTarget {
 const SWARM = 'swarm ';
 /** Time the normal way gets before the swarm starts. */
 const HEAD_START = 2500;
+/** Extra time before giving up on a direct connection when a swarm can't help. */
+const PATIENCE = 4000;
+/** Carries the tunnel key in the session description. Trystero signs all fingerprints, so nobody can swap it. */
+const KEY_LINE = /^a=fingerprint:x-tunnel ([0-9a-f]{130})\r?\n?/m;
 /** Limits how much checking other players can make this browser do. */
 const MAX_SWARMS = 6;
 
 /**
  * An RTCPeerConnection for Trystero that also tries nearby ports, and a swarm of
- * ports when only one of the two routers is strict.
+ * ports when only one of the two routers is strict. If no direct way works, it
+ * falls back to public relays.
  */
-export function punchingConnection(certificate: RTCCertificate, onAttempts: (active: number) => void) {
+export function punchingConnection(certificate: RTCCertificate, tunnelKey: TunnelKey, relays: string[], onAttempts: (active: number) => void) {
   const attempts = new Set<RTCPeerConnection>();
   const track = (pc: RTCPeerConnection, active: boolean) => {
     const before = attempts.size;
@@ -123,6 +130,8 @@ export function punchingConnection(certificate: RTCCertificate, onAttempts: (act
     #winner: RTCPeerConnection | null = null;
     #timer: ReturnType<typeof setTimeout> | undefined;
     #ended = false;
+    #theirKey = '';
+    #tunnel: Tunnel | null = null;
 
     constructor(config?: RTCConfiguration) {
       super({ ...config, certificates: [certificate] });
@@ -131,8 +140,9 @@ export function punchingConnection(certificate: RTCCertificate, onAttempts: (act
       const state = <T extends string>(real: () => T, winner: (pc: RTCPeerConnection) => T, trying: T) => () => {
         if (this.#ended) return real();
         if (this.#winner) return winner(this.#winner);
+        if (this.#tunnel?.readyState === 'open') return 'connected' as T;
         const value = real();
-        return this.#swarmActive && (value === 'failed' || value === 'disconnected') ? trying : value;
+        return this.#pending && (value === 'failed' || value === 'disconnected') ? trying : value;
       };
       let onChannel: ((event: { channel: unknown }) => void) | null = null;
       Object.defineProperties(this, {
@@ -140,6 +150,8 @@ export function punchingConnection(certificate: RTCCertificate, onAttempts: (act
         iceConnectionState: {
           get: state(() => super.iceConnectionState, (pc) => pc.iceConnectionState, 'checking'),
         },
+        localDescription: { get: () => withKey(super.localDescription, tunnelKey.publicKey) },
+        remoteDescription: { get: () => withKey(super.remoteDescription, this.#theirKey) },
         ondatachannel: {
           get: () => onChannel,
           set: (handler) => {
@@ -167,6 +179,16 @@ export function punchingConnection(certificate: RTCCertificate, onAttempts: (act
     }
     #deliver: () => void;
 
+    /** True when the players could only reach each other through relays. */
+    get relayed() {
+      return this.#tunnel !== null && this.#tunnel.readyState === 'open';
+    }
+
+    /** Another way to connect is running or still to come. */
+    get #pending() {
+      return !this.#channel.attached && (this.#timer !== undefined || this.#swarmActive || this.#tunnel !== null);
+    }
+
     // Trystero only uses what Channel implements.
     createDataChannel(label: string, options?: RTCDataChannelInit): RTCDataChannel {
       const real = super.createDataChannel(label, options);
@@ -176,10 +198,12 @@ export function punchingConnection(certificate: RTCCertificate, onAttempts: (act
     }
 
     async setRemoteDescription(description: RTCSessionDescriptionInit) {
-      await super.setRemoteDescription(description);
+      const sdp = description.sdp ?? '';
+      this.#theirKey = KEY_LINE.exec(sdp)?.[1] ?? '';
+      await super.setRemoteDescription({ type: description.type, sdp: sdp.replace(KEY_LINE, '') });
       if (this.#channel.attached || this.#ended) return;
       track(this, true);
-      for (const line of (description.sdp ?? '').split('\n')) this.#look(line);
+      for (const line of sdp.split('\n')) this.#look(line);
       this.#timer ??= setTimeout(() => this.#considerSwarm(), HEAD_START);
     }
 
@@ -198,12 +222,14 @@ export function punchingConnection(certificate: RTCCertificate, onAttempts: (act
       this.#swarm?.stop();
       this.#endSwarm();
       this.#winner?.close();
+      this.#tunnel?.close();
       super.close();
     }
 
-    #use(channel: RTCDataChannel) {
+    #use(channel: RTCDataChannel | Tunnel) {
       if (this.#channel.attached || this.#ended) return;
       clearTimeout(this.#timer);
+      if (channel !== this.#tunnel) this.#tunnel?.close();
       if (!this.#winner) this.#swarm?.stop();
       this.#endSwarm();
       track(this, false);
@@ -230,7 +256,25 @@ export function punchingConnection(certificate: RTCCertificate, onAttempts: (act
 
     #considerSwarm() {
       if (isStrict(this.#local) !== isStrict(this.#remote)) this.#startSwarm();
+      if (!this.#swarmActive) this.#timer = setTimeout(() => this.#startTunnel(), PATIENCE);
     }
+
+    /** Only runs once the direct ways have failed. */
+    #startTunnel() {
+      if (this.#tunnel || this.#channel.attached || this.#ended) return;
+      const [local, remote] = [super.localDescription?.sdp ?? '', super.remoteDescription?.sdp ?? ''];
+      const credentials = (sdp: string) => sdp.match(/a=ice-(?:ufrag|pwd):\S+/g)?.join() ?? '';
+      if (!this.#theirKey) return this.dispatchEvent(new Event('connectionstatechange'));
+      this.#tunnel = new Tunnel({
+        relays,
+        own: tunnelKey,
+        theirPublicKey: this.#theirKey,
+        salt: [credentials(local), credentials(remote)].sort().join('|'),
+        onOpen: (tunnel) => this.#use(tunnel),
+        onGiveUp: () => {
+          this.#tunnel = null;
+        },
+      });    }
 
     #startSwarm() {
       const ip = this.#local.keys().next().value;
@@ -258,7 +302,7 @@ export function punchingConnection(certificate: RTCCertificate, onAttempts: (act
         },
         onGiveUp: () => {
           this.#endSwarm();
-          this.dispatchEvent(new Event('connectionstatechange'));
+          this.#startTunnel();
         },
       });
     }
@@ -275,10 +319,16 @@ export function punchingConnection(certificate: RTCCertificate, onAttempts: (act
       // Only the strict side sends no ports. Two of a kind can't help each other.
       if (!offer || (offer.ports.length === 0) === isStrict(this.#local)) return;
       this.#startSwarm();
+      if (this.#swarmActive) clearTimeout(this.#timer);
       void this.#swarm?.receive(offer);
     }
   };
 }
+
+const withKey = (description: RTCSessionDescription | null, key: string) =>
+  description && key
+    ? { type: description.type, sdp: `${description.sdp}a=fingerprint:x-tunnel ${key}\r\n` }
+    : description;
 
 function remember(seen: Map<string, Set<number>>, { ip, port }: { ip: string; port: number }) {
   const ports = seen.get(ip) ?? new Set<number>();

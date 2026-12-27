@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { classifyNetwork, guessPorts } from '../src/game/punch.ts';
+import { goodRelays, inOrder, packBundle, unpackBundle } from '../src/game/tunnel.ts';
 import { parsePublicAddress, parseSwarmOffer } from '../src/game/swarm.ts';
 import {
   MAX_HP,
@@ -74,6 +75,22 @@ assert.equal(kindOf(found('192.168.1.4', 5000, 'host'), found('fd00::1', 5000, '
 assert.equal(kindOf(found('203.0.113.5', 5000, 'host')), 'open');
 assert.equal(kindOf(found('203.0.113.5', 5000, 'srflx'), found('203.0.113.5', 5001, 'srflx')), 'strict');
 assert.deepEqual(classifyNetwork([found('2a02:1210::5', 5000, 'host')]), { kind: 'open', ipv6: true });
+
+// Tunnel bundles survive a round trip, and come out once and in order.
+const bundle = unpackBundle(packBundle(7, 1, 5, [new Uint8Array([1, 2]), new Uint8Array()]))!;
+assert.deepEqual([bundle.number, bundle.flags, bundle.heard, bundle.messages.map((m) => m.length)], [7, 1, 5, [2, 0]]);
+assert.equal(unpackBundle(new Uint8Array([0, 0, 0, 1, 0, 0, 0, 0, 0, 9, 1])), null);
+const relays = [{ bit: 1, delay: 90 }, { bit: 2, delay: 200 }, { bit: 4, delay: 3000 }, { bit: 8, delay: 50 }];
+const bits = (heard: number) => goodRelays(relays, heard).map((relay) => relay.bit);
+assert.deepEqual(bits(7), [1, 2]); // 8 isn't heard, 4 is slow
+assert.deepEqual(bits(5), [1, 4]);
+assert.deepEqual(bits(0), [1, 2, 4, 8]);
+const order: number[] = [];
+const sorter = inOrder<number>((item) => order.push(item), 20);
+for (const n of [0, 2, 1, 1, 0, 4, 5]) sorter.add(n, n);
+assert.deepEqual(order, [0, 1, 2]);
+await new Promise((resolve) => setTimeout(resolve, 60)); // 3 never arrives
+assert.deepEqual(order, [0, 1, 2, 4, 5]);
 
 // Swarm offers come from other players: private targets and malformed data are refused.
 const swarmOffer = { ufrag: 'abcd1234', pwd: 'a'.repeat(24), ip: '203.0.113.5', ports: [4242] };

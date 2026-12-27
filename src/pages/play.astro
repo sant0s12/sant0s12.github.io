@@ -12,6 +12,10 @@ import Base from "@/layouts/Base.astro";
   <div id="game">
     <div class="bar">
       <span id="status" role="status">Not connected</span>
+      <span class="route" hidden>
+        <button type="button" id="route" aria-expanded="false" aria-describedby="latency"></button>
+        <span id="latency" role="tooltip"></span>
+      </span>
       <span id="scores"></span>
       <button type="button" id="leave">Leave</button>
     </div>
@@ -25,7 +29,7 @@ import Base from "@/layouts/Base.astro";
           <button type="submit" class="primary" value="online">Join</button>
           <button type="submit" value="practice">Practice offline</button>
         </div>
-        <p>Players connect directly to each other, so others in the arena can see your IP address.</p>
+        <p>Players connect directly, so others in the arena can see your IP address. If that fails, encrypted messages go through public relays.</p>
       </form>
       <button type="button" id="fire" tabindex="-1">Fire</button>
     </div>
@@ -56,7 +60,7 @@ import Base from "@/layouts/Base.astro";
   </p>
   <p class="help">
     Missed me? Write to me on <a href="https://linkedin.com/in/diegodelossantosgausi">LinkedIn</a>.
-    Chat isn't stored anywhere.
+    This site doesn't store the chat.
   </p>
 
   <form id="host-setup" hidden>
@@ -144,6 +148,65 @@ import Base from "@/layouts/Base.astro";
     padding: 0.25rem 0.75rem;
     font: 0.8rem var(--font-mono);
     border-bottom: 1px solid var(--border);
+  }
+
+  #game #status {
+    white-space: nowrap;
+  }
+
+  #game .route {
+    position: relative;
+    margin-left: -0.5rem;
+  }
+
+  #game #route {
+    display: block;
+    position: relative;
+    min-height: 0;
+    padding: 0.1rem 0.5rem;
+    font: 0.7rem var(--font-mono);
+    color: #fff;
+    background: #1a7f37;
+    border: 0;
+    border-radius: 999px;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Easier to tap than it looks. */
+  #game #route::after {
+    content: "";
+    position: absolute;
+    inset: -0.75rem -0.25rem;
+  }
+
+  #game #route.relayed {
+    background: #b45309;
+  }
+
+  #game #latency {
+    position: absolute;
+    top: calc(100% + 0.4rem);
+    left: 0;
+    z-index: 2;
+    padding: 0.3rem 0.6rem;
+    font-size: 0.75rem;
+    white-space: pre;
+    color: var(--foreground);
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  #game #route:is([aria-expanded="true"], :focus-visible) + #latency {
+    visibility: visible;
+  }
+
+  @media (hover: hover) {
+    #game #route:hover + #latency {
+      visibility: visible;
+    }
   }
 
   #game #scores {

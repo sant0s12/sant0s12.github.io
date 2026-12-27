@@ -33,8 +33,8 @@ const GUESSING_LINES = 16;
 /** Browsers check about 20 addresses per second on each line. */
 const GUESSES_PER_TICK = 5;
 const TICK = 250;
-/** Trystero drops an unanswered attempt after 23 seconds, so finish before that. */
-const TIME_LIMIT = 18_000;
+/** Trystero drops an unanswered attempt after 23 seconds, so leave time for the relay tunnel. */
+const TIME_LIMIT = 14_000;
 
 const isPort = (port: unknown) => Number.isInteger(port) && (port as number) >= 1024 && (port as number) <= 65535;
 

@@ -21,7 +21,7 @@ import {
   type Ship,
 } from './sim';
 
-type Player = { name: string; isHost: boolean; hue: number; state: RemoteState | null; seen: number };
+type Player = { name: string; isHost: boolean; relayed: boolean; latency: number | null; hue: number; state: RemoteState | null; seen: number };
 type Spark = { x: number; y: number; vx: number; vy: number; life: number };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -32,6 +32,9 @@ const ctx = canvas.getContext('2d')!;
 const joinForm = $<HTMLFormElement>('join');
 const nameInput = $<HTMLInputElement>('name');
 const statusText = $('status');
+const routePill = $('route');
+const routeBox = routePill.parentElement!;
+const latencyText = $('latency');
 const scores = $('scores');
 const chatLog = $('chat-log');
 const chatForm = $<HTMLFormElement>('chat-form');
@@ -96,6 +99,26 @@ function notifyHiddenTab() {
 const nameOf = (id: string) =>
   id === selfId ? selfName : id === BOT ? 'Bot' : (players.get(id)?.name ?? 'Someone');
 
+function hideRoute() {
+  routeBox.hidden = true;
+  routePill.setAttribute('aria-expanded', 'false');
+}
+
+/** Shows whether players are connected directly or through relays. */
+function showRoute() {
+  const relayed = [...players.values()].filter((player) => player.relayed).length;
+  if (players.size === 0) return hideRoute();
+  routeBox.hidden = false;
+  routePill.classList.toggle('relayed', relayed > 0);
+  routePill.textContent = relayed === 0 ? 'Direct' : relayed === players.size ? 'Relay' : 'Mixed';
+  latencyText.textContent = [...players.values()]
+    .map(({ name, latency }) => {
+      const label = players.size > 1 ? name : 'Latency';
+      return `${label} ${latency === null ? '…' : `${Math.round(latency)} ms`}`;
+    })
+    .join('\n');
+}
+
 const isHere = (player: Player, now: number) => player.state !== null && now - player.seen < AWAY_AFTER;
 
 function updateHud(now: number) {
@@ -107,6 +130,7 @@ function updateHud(now: number) {
     if (present) here += 1;
     rows.push({ name: player.name + (present ? '' : ' (away)'), kills: player.state?.kills ?? 0 });
   }
+  showRoute();
   scores.textContent = rows
     .sort((a, b) => b.kills - a.kills)
     .map((row) => `${row.name} ${row.kills}`)
@@ -152,9 +176,12 @@ async function start(online: boolean) {
   try {
     const active = () => session === current;
     const opened = await connect(selfName, {
-      join(id, isHost) {
+      join(id, isHost, relayed) {
         if (!active()) return;
-        players.set(id, { name: 'Someone', isHost, hue: hueOf(id), state: null, seen: 0 });
+        if (relayed) {
+          addLine("Your networks block a direct connection, so this runs over public relays, encrypted. Expect some lag.");
+        }
+        players.set(id, { name: 'Someone', isHost, relayed, latency: null, hue: hueOf(id), state: null, seen: 0 });
         notifyHiddenTab();
       },
       leave(id) {
@@ -191,6 +218,10 @@ async function start(online: boolean) {
         addLine(text, player);
         notifyHiddenTab();
       },
+      latency(id, ms) {
+        const player = players.get(id);
+        if (active() && player) player.latency = ms;
+      },
       attempts(count) {
         if (active()) attempts = count;
       },
@@ -201,7 +232,7 @@ async function start(online: boolean) {
         if (error.code === 'peer-connect-failed' && !peerProblemShown) {
           peerProblemShown = true;
           addLine(
-            "Someone is here, but your networks block a direct connection. If either of you is on mobile data or a VPN, try Wi-Fi without the VPN.",
+            "Someone is here, but we couldn't connect you, even through relays. Reloading or another network may help.",
           );
         }
       },
@@ -221,18 +252,12 @@ async function start(online: boolean) {
   }
 }
 
-/** Tells players when their own network is the problem. /play?debug always shows the result. */
+/** Shows how reachable this device is, at /play?debug. */
 async function reportNetwork(active: () => boolean) {
+  if (!new URLSearchParams(location.search).has('debug')) return;
   const network = await checkNetwork().catch(() => null);
   if (!network || !active()) return;
-  if (network.kind === 'strict') {
-    addLine('Your network makes direct connections hard. If nobody can reach you, try another Wi-Fi.');
-  } else if (network.kind === 'blocked') {
-    addLine('Your network seems to block direct connections. You can still fight the bot.');
-  }
-  if (new URLSearchParams(location.search).has('debug')) {
-    addLine(`Network check: ${network.kind}, IPv6 ${network.ipv6 ? 'yes' : 'no'} (${network.details})`);
-  }
+  addLine(`Network check: ${network.kind}, IPv6 ${network.ipv6 ? 'yes' : 'no'} (${network.details})`);
 }
 
 function leave() {
@@ -246,6 +271,7 @@ function leave() {
   chatInput.disabled = true;
   statusText.textContent = 'Not connected';
   scores.textContent = '';
+  hideRoute();
   releaseControls();
   resize();
   draw(performance.now());
@@ -302,6 +328,13 @@ addEventListener('keydown', (event) => {
     event.preventDefault();
     keys.add(event.code);
   }
+});
+// Phones can't hover, so a tap shows the latency too.
+routePill.addEventListener('click', () => {
+  routePill.setAttribute('aria-expanded', String(routePill.getAttribute('aria-expanded') !== 'true'));
+});
+document.addEventListener('pointerdown', ({ target }) => {
+  if (target !== routePill) routePill.setAttribute('aria-expanded', 'false');
 });
 addEventListener('keyup', (event) => keys.delete(event.code));
 addEventListener('blur', releaseControls);
