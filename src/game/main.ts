@@ -1,3 +1,4 @@
+import { diagnostics } from './relays';
 import { alertOwner, connect, relayOnly, getHostKey, setHostKey, type Connection } from './net';
 import { checkNetwork } from './punch';
 import {
@@ -121,6 +122,8 @@ function showRoute() {
     .join('\n');
 }
 
+if (new URLSearchParams(location.search).has('debug')) diagnostics.log = (text) => addLine(`· ${text}`);
+
 const isHere = (player: Player, now: number) => player.state !== null && now - player.seen < AWAY_AFTER;
 
 function updateHud(now: number) {
@@ -231,6 +234,7 @@ async function start(online: boolean) {
       },
       error(error) {
         if (!active()) return;
+        diagnostics.log(`matchmaking: ${error.code}`);
         if (error.code === 'room-full') addLine('The arena is full right now. You can still practice offline.');
         if (error.code === 'relay-failed') addLine("Can't reach the matchmaking relays. Trying again.");
         if (error.code === 'peer-connect-failed' && !peerProblemShown) {
