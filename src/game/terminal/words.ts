@@ -130,7 +130,7 @@ export function describe(seen: object): string {
     ].filter(Boolean).join(', '),
   );
   if (players.length) lines.push(...list('Players', players));
-  else lines.push(!view.online ? 'Players: none, offline' : view.connecting ? 'Players: connecting to somebody' : 'Players: nobody else yet');
+  else lines.push(!view.online ? 'Players: none, not connected' : view.connecting ? 'Players: connecting to somebody' : 'Players: nobody else yet');
 
   lines.push(...list('Rockets chasing you', view.rocketsAfterYou?.map(at)));
   const flying = (shot: Spot & { flying: number }) => `${at(shot)} flying to ${shot.flying}°`;

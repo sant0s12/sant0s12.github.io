@@ -1,5 +1,5 @@
 import { diagnostics } from './relays';
-import { alertOwner, connect, getHostKey, setHostKey, type Connection } from './net';
+import { alertOwner, connect, relayStates, getHostKey, setHostKey, type Connection } from './net';
 import { checkNetwork } from './punch';
 import { COLUMNS, MOBS, PLANETS, TILE, blockAt, deltaX, wrapX, type RemotePilot } from './planets';
 import { degrees, exposeToAgents, type CoopAnswer, type CoopState } from './agent';
@@ -381,7 +381,14 @@ async function start(online: boolean, name = nameInput.value) {
         if (!active()) return;
         diagnostics.log(`matchmaking: ${error.code}, ${error.message}`);
         if (error.code === 'room-full') addLine('The arena is full right now. You can still practice offline.');
-        if (error.code === 'relay-failed') addLine("Can't reach the matchmaking relays. Trying again.");
+        if (error.code === 'relay-failed' && !relayStates().some(({ open }) => open)) {
+          const hosts = relayStates().map(({ host }) => host).join(', ');
+          addLine(
+            agent.active
+              ? `Can't reach any relay, so you won't meet anybody. Your network may block them. Whoever runs you would have to allow ${hosts}. Practice works without them.`
+              : "Can't reach the matchmaking relays. Trying again.",
+          );
+        }
         if (error.code === 'peer-connect-failed' && !peerProblemShown) {
           peerProblemShown = true;
           addLine(
@@ -1447,7 +1454,7 @@ function look() {
 
   const common = {
     playing: true,
-    online: connection !== null,
+    online: connection !== null && relayStates().some(({ open }) => open),
     connecting: attempts > 0,
     place: seen ? PLANETS[surface.planet].name : 'space',
     can: {

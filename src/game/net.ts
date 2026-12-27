@@ -49,6 +49,11 @@ const ignore = () => {};
 /** For testing: /play?relay never connects directly. */
 export const relayOnly = new URLSearchParams(location.search).has('relay');
 
+let sockets: () => Record<string, WebSocket> = () => ({});
+/** The relays we use, and whether each one is connected */
+export const relayStates = () =>
+  Object.entries(sockets()).map(([url, socket]) => ({ host: new URL(url).hostname, open: socket.readyState === WebSocket.OPEN }));
+
 /** Loaded on demand, so nobody downloads the networking code without joining. */
 export async function connect(name: string, isAgent: boolean, on: Handlers) {
   const { joinRoom, getRelaySockets, importUserIdentity, setRelayConnectivity } = await import('trystero');
@@ -64,6 +69,7 @@ export async function connect(name: string, isAgent: boolean, on: Handlers) {
     namedCurve: 'P-256',
   } as EcKeyGenParams);
 
+  sockets = getRelaySockets;
   useRelays({
     sockets: getRelaySockets,
     reconnect: () => {
