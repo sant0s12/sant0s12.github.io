@@ -7,6 +7,7 @@
  * often hand out ports from a small block though, so ports near the advertised
  * ones are worth trying. For routers that pick from the whole range, see swarm.ts.
  */
+import { diagnostics } from './relays.ts';
 import { Tunnel, type TunnelKey } from './tunnel.ts';
 import { isPublicAddress, parsePublicAddress, parseSwarmOffer, startSwarm } from './swarm.ts';
 
@@ -202,7 +203,13 @@ export function punchingConnection(certificate: RTCCertificate, tunnelKey: Tunne
     async setRemoteDescription(description: RTCSessionDescriptionInit) {
       const sdp = description.sdp ?? '';
       this.#theirKey = KEY_LINE.exec(sdp)?.[1] ?? '';
-      await super.setRemoteDescription({ type: description.type, sdp: sdp.replace(KEY_LINE, '') });
+      try {
+        await super.setRemoteDescription({ type: description.type, sdp: sdp.replace(KEY_LINE, '') });
+      } catch (error) {
+        diagnostics.log(`can't use ${description.type}: ${error}`);
+        throw error;
+      }
+      diagnostics.log(`got ${description.type} from a player${this.#theirKey ? '' : ', without a relay key'}`);
       if (this.#channel.attached || this.#ended) return;
       track(this, true);
       for (const line of sdp.split('\n')) this.#look(line);

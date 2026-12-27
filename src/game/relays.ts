@@ -1,11 +1,9 @@
 /**
- * Connections to public Nostr relays. There is one per relay, shared by all
- * tunnels. Phones cut connections whenever the page is in the background, so
- * lost ones come back by themselves.
+ * Sends and receives tunnel messages over the Nostr relays that Trystero has
+ * already connected to for matchmaking. Sharing its connections saves phones
+ * from opening more, and Trystero reopens them when they drop.
  */
 
-const FIRST_RETRY = 500;
-const LAST_RETRY = 8000;
 /** A relay that asks us to slow down gets a break. */
 const BREAK = 10_000;
 /** After this long in the background, connections may look open but be dead. */
@@ -14,18 +12,27 @@ const STALE_AFTER = 4000;
 /** Shows what happens to the connections, at /play?debug. */
 export const diagnostics = { log: (_text: string) => {} };
 
+type Source = {
+  /** Trystero's current connections, by relay address. */
+  sockets(): Record<string, WebSocket>;
+  /** Replaces all connections with fresh ones. */
+  reconnect(): void;
+};
+let source: Source = { sockets: () => ({}), reconnect: () => {} };
+export function useRelays(from: Source) {
+  source = from;
+}
+
 export class Relay {
   /** Average time until the relay confirms a message. */
   delay = Infinity;
   #name: string;
   #url: string;
   #socket: WebSocket | null = null;
-  #listeners = new Map<string, (content: string) => void>();
+  #listeners = new Map<string, { kind: number; handler: (content: string) => void }>();
   #sentAt = new Map<string, number>();
-  #retry = FIRST_RETRY;
-  #timer: ReturnType<typeof setTimeout> | undefined;
   #pausedUntil = 0;
-  #refused = false;
+  #confirmed = false;
 
   constructor(url: string) {
     this.#url = url;
@@ -33,72 +40,51 @@ export class Relay {
   }
 
   get ready() {
-    return this.#socket?.readyState === WebSocket.OPEN && Date.now() >= this.#pausedUntil;
+    this.#follow();
+    return this.#socket !== null && Date.now() >= this.#pausedUntil;
   }
 
   listen(topic: string, kind: number, handler: (content: string) => void) {
-    this.#kind = kind;
-    this.#listeners.set(topic, handler);
-    if (this.#socket?.readyState === WebSocket.OPEN) this.#subscribe(topic);
-    else if (!this.#socket && this.#timer === undefined) this.#connect();
+    this.#listeners.set(topic, { kind, handler });
+    this.#follow();
+    this.#subscribe(topic);
   }
-  #kind = 0;
 
   unlisten(topic: string) {
     this.#listeners.delete(topic);
-    if (this.#socket?.readyState === WebSocket.OPEN) this.#socket.send(JSON.stringify(['CLOSE', topic]));
-    if (!this.#listeners.size) this.#disconnect();
+    this.#send(['CLOSE', topic]);
   }
 
   send(id: string, text: string) {
     if (this.#sentAt.size > 50) this.#sentAt.clear();
     this.#sentAt.set(id, Date.now());
-    this.#socket?.send(text);
+    if (this.#socket?.readyState === WebSocket.OPEN) this.#socket.send(text);
   }
 
-  /** Starts over with a fresh connection. */
-  restart() {
-    this.#disconnect();
-    this.#retry = FIRST_RETRY;
-    if (this.#listeners.size) this.#connect();
+  #send(message: unknown[]) {
+    if (this.#socket?.readyState === WebSocket.OPEN) this.#socket.send(JSON.stringify(message));
   }
 
-  #disconnect() {
-    clearTimeout(this.#timer);
-    this.#timer = undefined;
-    const socket = this.#socket;
-    this.#socket = null;
-    socket?.close();
+  /** Switches to Trystero's current connection, which changes whenever it reconnects. */
+  #follow() {
+    const current = source.sockets()[this.#url];
+    const open = current?.readyState === WebSocket.OPEN ? current : null;
+    if (open === this.#socket) return;
+    this.#socket?.removeEventListener('message', this.#onMessage);
+    this.#socket = open;
+    diagnostics.log(`${this.#name} ${open ? 'connected' : 'lost'}`);
+    if (!open) return;
+    this.#confirmed = false;
+    open.addEventListener('message', this.#onMessage);
+    for (const topic of this.#listeners.keys()) this.#subscribe(topic);
   }
 
   #subscribe(topic: string) {
-    this.#socket?.send(JSON.stringify(['REQ', topic, { kinds: [this.#kind], '#x': [topic] }]));
+    const { kind } = this.#listeners.get(topic)!;
+    this.#send(['REQ', topic, { kinds: [kind], '#x': [topic] }]);
   }
 
-  #connect() {
-    this.#timer = undefined;
-    if (this.#refused) return;
-    const socket = new WebSocket(this.#url);
-    this.#socket = socket;
-    socket.onopen = () => {
-      if (this.#socket !== socket) return;
-      diagnostics.log(`${this.#name} connected`);
-      for (const topic of this.#listeners.keys()) this.#subscribe(topic);
-    };
-    socket.onclose = () => {
-      if (this.#socket !== socket) return;
-      diagnostics.log(`${this.#name} lost`);
-      this.#socket = null;
-      if (!this.#listeners.size) return;
-      this.#timer = setTimeout(() => this.#connect(), this.#retry);
-      this.#retry = Math.min(this.#retry * 2, LAST_RETRY);
-    };
-    socket.onmessage = ({ data }) => {
-      if (this.#socket === socket) this.#receive(data);
-    };
-  }
-
-  #receive(data: unknown) {
+  #onMessage = ({ data }: MessageEvent) => {
     let message;
     try {
       message = JSON.parse(String(data));
@@ -107,29 +93,24 @@ export class Relay {
     }
     if (!Array.isArray(message)) return;
     const [type, id, body, reason] = message;
-    if (type === 'EVENT' && typeof body?.content === 'string') this.#listeners.get(id)?.(body.content);
-    if (type === 'OK' && this.#sentAt.has(id)) {
-      const delay = Date.now() - this.#sentAt.get(id)!;
-      this.#sentAt.delete(id);
-      if (body === true) {
-        this.delay = this.delay === Infinity ? delay : this.delay * 0.8 + delay * 0.2;
-        this.#retry = FIRST_RETRY;
-      }
-    }
-    if (type === 'OK' && body === false) this.#complaint(String(reason));
-    if (type === 'CLOSED') this.#complaint(String(body), true);
-  }
+    if (type === 'EVENT' && typeof body?.content === 'string') this.#listeners.get(id)?.handler(body.content);
+    if (type === 'CLOSED' && this.#listeners.has(id)) this.#pause(`stopped listening: ${body}`);
+    if (type !== 'OK' || !this.#sentAt.has(id)) return;
+    const delay = Date.now() - this.#sentAt.get(id)!;
+    this.#sentAt.delete(id);
+    if (body === true) {
+      this.delay = this.delay === Infinity ? delay : this.delay * 0.8 + delay * 0.2;
+      if (!this.#confirmed) diagnostics.log(`${this.#name} accepts messages (${delay} ms)`);
+      this.#confirmed = true;
+    } else if (!/^duplicate/.test(String(reason))) this.#pause(`refused: ${reason}`);
+  };
 
-  #complaint(reason: string, unsubscribed = false) {
-    if (/^duplicate/.test(reason)) return;
-    diagnostics.log(`${this.#name}: ${reason.slice(0, 80)}`);
-    if (/^(blocked|restricted|auth-required|pow)/.test(reason)) {
-      this.#refused = true;
-      this.#disconnect();
-    } else {
-      this.#pausedUntil = Date.now() + BREAK;
-      if (unsubscribed) this.#socket?.close();
-    }
+  #pause(why: string) {
+    diagnostics.log(`${this.#name} ${why.slice(0, 90)}`);
+    this.#pausedUntil = Date.now() + BREAK;
+    setTimeout(() => {
+      for (const topic of this.#listeners.keys()) this.#subscribe(topic);
+    }, BREAK);
   }
 }
 
@@ -144,5 +125,8 @@ export function getRelay(url: string) {
 let hiddenAt = 0;
 globalThis.document?.addEventListener('visibilitychange', () => {
   if (document.hidden) hiddenAt = Date.now();
-  else if (Date.now() - hiddenAt > STALE_AFTER) for (const relay of relays.values()) relay.restart();
+  else if (Date.now() - hiddenAt > STALE_AFTER) {
+    diagnostics.log(`back after ${Math.round((Date.now() - hiddenAt) / 1000)} s`);
+    source.reconnect();
+  }
 });

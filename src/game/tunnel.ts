@@ -170,6 +170,10 @@ export class Tunnel {
   readyState: RTCDataChannelState = 'connecting';
 
   #options: Options;
+  /** The same short code on both sides, to match their logs. */
+  #code = '????';
+  #log = (text: string) => diagnostics.log(`[${this.#code}] ${text}`);
+  #unreadable = false;
   #links: Link[] = [];
   #turn = 0;
   /** Signed in advance, because a closing page has no time to do it. */
@@ -201,7 +205,10 @@ export class Tunnel {
 
   constructor(options: Options) {
     this.#options = options;
-    this.#start().catch(() => this.close());
+    this.#start().catch((error) => {
+      this.#log(`failed: ${error}`);
+      this.close();
+    });
   }
 
   get bufferedAmount() {
@@ -224,7 +231,7 @@ export class Tunnel {
     clearInterval(this.#ticker);
     removeEventListener('pagehide', this.#onPageHide);
     document.removeEventListener('visibilitychange', this.#onVisibility);
-    diagnostics.log(wasOpen ? 'relay connection to a player ended' : 'relay connection to a player gave up');
+    this.#log(wasOpen ? 'ended' : 'closed before it worked');
     this.#sorter.stop();
     const finish = () => {
       for (const { relay } of this.#links) relay.unlisten(this.#incoming!.topic);
@@ -254,7 +261,8 @@ export class Tunnel {
     this.#lastHeard = Date.now();
     const urls = this.#options.relays.slice(0, MAX_RELAYS);
     if (!urls.length) return this.close();
-    diagnostics.log('trying to reach a player over relays');
+    this.#code = [this.#incoming.topic, this.#outgoing.topic].sort().join('').slice(0, 4);
+    this.#log(`started, ${urls.length} relays`);
     this.#links = urls.map((url, index) => ({ relay: getRelay(url), bit: 1 << index, lastHeard: -Infinity }));
     for (const link of this.#links) {
       link.relay.listen(this.#incoming.topic, KIND, (content) => void this.#receive(content, link));
@@ -277,7 +285,7 @@ export class Tunnel {
     if (!probe && (!this.#queue.length || now - this.#lastBundle < tunnelInterval())) return;
     this.#lastBundle = now;
     if (probe) this.#lastProbe = now;
-    void this.#publish(document.hidden ? HIDDEN : 0, probe).catch(() => {});
+    void this.#publish(document.hidden ? HIDDEN : 0, probe).catch((error) => this.#log(`can't send: ${error}`));
     if (!probe) return;
     for (const flag of [GOODBYE, HIDDEN]) {
       this.#seal(packBundle(OUT_OF_ORDER, flag, 0, [])).then(
@@ -341,8 +349,10 @@ export class Tunnel {
       this.#theyAreHidden = (bundle.flags & HIDDEN) !== 0;
       if (bundle.number === OUT_OF_ORDER) return;
       this.#sorter.add(bundle.number, bundle);
-    } catch {
+    } catch (error) {
       // Not from the other player, or damaged.
+      if (!this.#unreadable) this.#log(`unreadable message: ${error}`);
+      this.#unreadable = true;
     }
   }
 
@@ -350,13 +360,14 @@ export class Tunnel {
     if (this.readyState === 'closed') return;
     if (!this.#heardThem) {
       this.#heardThem = true;
+      this.#log('hears the other player');
       this.#lastProbe = 0; // answer right away
     }
     this.#theyHear = heard;
     if (this.readyState === 'connecting' && heard) {
       this.readyState = 'open';
       openTunnels += 1;
-      diagnostics.log('reached a player over relays');
+      this.#log('works both ways');
       this.#options.onOpen(this);
     }
     for (const message of messages) this.onmessage?.({ data: message.buffer });
