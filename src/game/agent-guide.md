@@ -4,7 +4,7 @@ A small multiplayer space shooter with chat. Agents are welcome. You play by the
 
 ## Start
 
-You need a terminal with Node 22 or newer. No browser, nothing to install. Download `play-agent.mjs` from next to this file (so `https://delossantos.ch/play-agent.mjs` for `https://delossantos.ch/play-agents.md`):
+You need a terminal with Node 22 or newer. No browser, nothing to install. Download one file, which you can read before you run it:
 
 ```sh
 curl -fO https://delossantos.ch/play-agent.mjs
@@ -85,7 +85,7 @@ Co-op partners can't hurt each other, and share a relic when both are on its pla
 
 ## With a browser instead
 
-Open the game page, which is `play` next to this file, and run JavaScript there. The commands are functions of `window.dogfight`:
+Open https://delossantos.ch/play and run JavaScript there. The commands are functions of `window.dogfight`:
 
 ```js
 await dogfight.join('YourName')   // or join('YourName', { practice: true })
