@@ -7,6 +7,7 @@
  * often hand out ports from a small block though, so ports near the advertised
  * ones are worth trying. For routers that pick from the whole range, see swarm.ts.
  */
+import { diagnostics } from './relays.ts';
 import { Tunnel, type TunnelKey } from './tunnel.ts';
 import { isPublicAddress, parsePublicAddress, parseSwarmOffer, startSwarm } from './swarm.ts';
 
@@ -202,7 +203,13 @@ export function punchingConnection(certificate: RTCCertificate, tunnelKey: Tunne
     async setRemoteDescription(description: RTCSessionDescriptionInit) {
       const sdp = description.sdp ?? '';
       this.#theirKey = KEY_LINE.exec(sdp)?.[1] ?? '';
-      await super.setRemoteDescription({ type: description.type, sdp: sdp.replace(KEY_LINE, '') });
+      try {
+        await super.setRemoteDescription({ type: description.type, sdp: sdp.replace(KEY_LINE, '') });
+      } catch (error) {
+        diagnostics.log(`can't use ${description.type}: ${error}`);
+        throw error;
+      }
+      diagnostics.log(`got ${description.type} from a player${this.#theirKey ? '' : ', without a relay key'}`);
       if (this.#channel.attached || this.#ended) return;
       track(this, true);
       for (const line of sdp.split('\n')) this.#look(line);
@@ -273,14 +280,12 @@ export function punchingConnection(certificate: RTCCertificate, tunnelKey: Tunne
     #startTunnel() {
       this.#timer = undefined;
       if (this.#tunnel || this.#channel.attached || this.#ended) return;
-      const [local, remote] = [super.localDescription?.sdp ?? '', super.remoteDescription?.sdp ?? ''];
-      const credentials = (sdp: string) => sdp.match(/a=ice-(?:ufrag|pwd):\S+/g)?.join() ?? '';
       if (!this.#theirKey) return this.dispatchEvent(new Event('connectionstatechange'));
       this.#tunnel = new Tunnel({
         relays,
         own: tunnelKey,
         theirPublicKey: this.#theirKey,
-        salt: [credentials(local), credentials(remote)].sort().join('|'),
+        salt: sharedSalt(super.localDescription?.sdp ?? '', super.remoteDescription?.sdp ?? ''),
         onOpen: (tunnel) => this.#use(tunnel),
         onGiveUp: () => {
           this.#tunnel = null;
@@ -335,6 +340,15 @@ export function punchingConnection(certificate: RTCCertificate, tunnelKey: Tunne
       void this.#swarm?.receive(offer);
     }
   };
+}
+
+/**
+ * The same text on both sides of a connection. Browsers write these lines in
+ * different orders (Firefox puts the password first), so the order can't matter.
+ */
+export function sharedSalt(local: string, remote: string) {
+  const lines = `${local}\n${remote}`.match(/a=ice-(?:ufrag|pwd):\S+/g) ?? [];
+  return [...new Set(lines)].sort().join('|');
 }
 
 const withKey = (description: RTCSessionDescription | null, key: string) =>

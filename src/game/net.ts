@@ -1,6 +1,7 @@
 import type { RoomError } from 'trystero';
 import { gameConfig } from './config';
 import { punchingConnection, stunServers } from './punch';
+import { useRelays } from './relays';
 import { createTunnelKey, tunnelInterval } from './tunnel';
 import { cleanText, parseShot, parseState, rateLimiter, type RemoteState } from './sim';
 
@@ -30,7 +31,7 @@ export const relayOnly = new URLSearchParams(location.search).has('relay');
 
 /** Loaded on demand, so nobody downloads the networking code without joining. */
 export async function connect(name: string, on: Handlers) {
-  const { joinRoom, getRelaySockets, importUserIdentity } = await import('trystero');
+  const { joinRoom, getRelaySockets, importUserIdentity, setRelayConnectivity } = await import('trystero');
   const { appId, roomId, maxPlayers, hostId, turn } = gameConfig;
 
   // Only the host keeps an identity. Visitors get a new one on every visit.
@@ -43,6 +44,13 @@ export async function connect(name: string, on: Handlers) {
     namedCurve: 'P-256',
   } as EcKeyGenParams);
 
+  useRelays({
+    sockets: getRelaySockets,
+    reconnect: () => {
+      setRelayConnectivity('offline');
+      setRelayConnectivity('auto');
+    },
+  });
   const relays: string[] = [];
   const room = joinRoom(
     {
