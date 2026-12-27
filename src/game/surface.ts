@@ -43,6 +43,8 @@ type Host = {
   addRocket(): boolean;
   botDied(): void;
   died(by: string): void;
+  /** We lost hearts, but live. */
+  hurt(by: string, hearts: number): void;
   takeOff(planet: number): void;
   isAlly(id: string): boolean;
   /** We found the relic of this planet, so partners here get it too. */
@@ -479,7 +481,7 @@ export class Surface {
     pilot.vx += push;
     if (push || by === 'lava') pilot.vy = Math.min(pilot.vy, -110);
     this.#burst(pilot.x, pilot.y - 7, 8, ['#ffb3bd', '#e5304a']);
-    if (pilot.hp > 0) return;
+    if (pilot.hp > 0) return this.#host.hurt(by, pilot.hp);
     pilot.hp = 0;
     pilot.respawn = 2.5;
     this.#burst(pilot.x, pilot.y - 7, 26, ['#fff3a8', '#ffb02e', '#e5482d']);

@@ -4,6 +4,8 @@ import guide from './agent-guide.md?raw';
 export type CoopState = 'none' | 'asked' | 'wants' | 'team';
 export type CoopAnswer = 'ask' | 'accept' | 'decline' | 'end';
 export type GameEvent = { from?: string; text: string };
+/** `loud` events end a wait. `by` is who hit us, to merge hits in a row. */
+type Queued = GameEvent & { loud: boolean; by?: string[] };
 
 /** What an agent holds down. Angles in degrees. */
 export type Held = {
@@ -44,11 +46,28 @@ export function exposeToAgents(host: Host) {
   let driver: ((view: object) => Held) | null = null;
   let lastDrive = 0;
   let presses = 0; // a newer press ends an older one early
-  let events: GameEvent[] = [];
+  let events: Queued[] = [];
+  let acting = false; // what follows from the agent's own command is no news
   let wake: (() => void) | null = null;
   let active = false;
 
   const sleep = (seconds: number) => new Promise<void>((resolve) => setTimeout(resolve, seconds * 1000));
+  const add = (event: Queued) => {
+    events.push(event);
+    if (events.length > MAX_EVENTS) events.shift();
+    if (event.loud) wake?.();
+  };
+  const own = (run: () => boolean) => {
+    if (!host.playing()) return false;
+    acting = true;
+    try {
+      return run();
+    } finally {
+      acting = false;
+    }
+  };
+  /** Everything since the last time, oldest first */
+  const news = () => events.splice(0).map(({ from, text }): GameEvent => (from === undefined ? { text } : { from, text }));
   const needGame = () => {
     if (!host.playing()) throw new Error("You're not in the game. Call dogfight.join(name) first.");
   };
@@ -81,35 +100,40 @@ export function exposeToAgents(host: Host) {
       held = {};
       driver = run;
     },
-    act: () => host.playing() && host.act(),
-    rocket: () => host.playing() && host.rocket(),
-    buy: (item: string) => host.playing() && host.buy(String(item)),
-    say: (text: string) => host.playing() && host.say(String(text)),
-    coop: (name: string, answer: CoopAnswer = 'ask') => host.playing() && host.coop(String(name), answer),
+    act: () => own(() => host.act()),
+    rocket: () => own(() => host.rocket()),
+    buy: (item: string) => own(() => host.buy(String(item))),
+    say: (text: string) => own(() => host.say(String(text))),
+    coop: (name: string, answer: CoopAnswer = 'ask') => own(() => host.coop(String(name), answer)),
+    news,
     async wait(seconds = 20) {
-      if (!events.length) {
+      if (!events.some(({ loud }) => loud)) {
         await Promise.race([sleep(number(seconds, 0, 120)), new Promise<void>((resolve) => (wake = resolve))]);
         wake = null;
       }
-      const happened = events;
-      events = [];
-      return { events: happened, view: host.look() };
+      return { events: news(), view: host.look() };
     },
     leave: () => host.leave(),
   };
-  Object.assign(window, { dogfight: api });
+  Object.assign(globalThis, { dogfight: api });
 
   return {
+    api,
     /** Whether this game was started by an agent */
     get active() {
       return active;
     },
     /** Chat and everything else that happens */
     tell(event: GameEvent) {
+      if (active) add({ ...event, loud: !acting });
+    },
+    /** Merged, and no reason to interrupt an agent whose own code is already fighting */
+    hit(by: string, hearts: number) {
       if (!active) return;
-      events.push(event);
-      if (events.length > MAX_EVENTS) events.shift();
-      wake?.();
+      const last = events.at(-1);
+      const names = [...new Set([...(last?.by ?? []), by])];
+      if (last?.by) events.pop();
+      add({ text: `Hit by ${names.join(' and ')}. ${hearts} ${hearts === 1 ? 'heart' : 'hearts'} left.`, loud: !driver, by: names });
     },
     stop() {
       active = false;
@@ -142,3 +166,5 @@ export function exposeToAgents(host: Host) {
     },
   };
 }
+
+export type Dogfight = ReturnType<typeof exposeToAgents>['api'];

@@ -1,5 +1,5 @@
 import { diagnostics } from './relays';
-import { alertOwner, connect, relayOnly, getHostKey, setHostKey, type Connection } from './net';
+import { alertOwner, connect, getHostKey, setHostKey, type Connection } from './net';
 import { checkNetwork } from './punch';
 import { COLUMNS, MOBS, PLANETS, TILE, blockAt, deltaX, wrapX, type RemotePilot } from './planets';
 import { degrees, exposeToAgents, type CoopAnswer, type CoopState } from './agent';
@@ -272,9 +272,9 @@ async function start(online: boolean, name = nameInput.value) {
     const opened = await connect(selfName, agent.active, {
       join(id, isHost, relayed) {
         if (!active()) return;
-        if (relayed) {
-          const why = relayOnly ? 'Direct connections are off for testing' : 'Your networks block a direct connection';
-          addLine(`${why}, so this runs over public relays, encrypted. Expect some lag.`);
+        if (relayed && !hintsShown.has('relayed')) {
+          hintsShown.add('relayed');
+          addLine('No direct connection is possible here, so this runs over public relays, encrypted. Expect some lag.');
         }
         players.set(id, { name: 'Someone', isHost, isAgent: false, coop: 'none', relayed, latency: null, hue: hueOf(id), state: null, pilot: null, seen: 0 });
         notifyHiddenTab();
@@ -396,7 +396,7 @@ async function start(online: boolean, name = nameInput.value) {
     for (const flying of [...bullets, ...rockets]) if (flying.owner === 'me') flying.owner = selfId;
     if (!opened.selfIsHost) {
       alertOwner(agent.active);
-      addLine("I just got a ping that you're here. If I don't show up, write to me on LinkedIn.");
+      if (!agent.active) addLine("I just got a ping that you're here. If I don't show up, write to me on LinkedIn.");
     }
     void reportNetwork(active);
   } catch (error) {
@@ -689,6 +689,7 @@ function damageShip(amount: number, owner: string, how: string, from: Flying) {
   if (ship.shield > 0 || isAlly(owner)) return;
   hurt(ship, amount, from);
   if (ship.hp > 0) {
+    agent.hit(nameOf(owner), ship.hp);
     const { engine, wing } = damageOf(ship.hp);
     const part = engine ? 'engine' : wing ? 'wing' : null;
     if (!part || hintsShown.has(part)) return;
@@ -748,7 +749,8 @@ const surface = new Surface({
   practising: () => practising,
   say: (text) => addLine(text),
   hint(key, text) {
-    if (hintsShown.has(key)) return;
+    // Agents know this from their guide.
+    if (hintsShown.has(key) || (agent.active && (key === 'foot' || key === 'relic'))) return;
     hintsShown.add(key);
     addLine(text);
   },
@@ -766,6 +768,7 @@ const surface = new Surface({
     ship.kills += 1;
     addLine('You killed the bot');
   },
+  hurt: (by, hearts) => agent.hit(describeKiller(by), hearts),
   died(by) {
     if (by === BOT) botKills += 1;
     connection?.sendDeath(by);
@@ -836,6 +839,9 @@ const agent = exposeToAgents({
   },
 });
 
+const howTo = (tap: string, key: string, command: string) =>
+  agent.active ? command : matchMedia('(pointer: coarse)').matches ? tap : key;
+
 function updateButtons() {
   const set = (button: HTMLElement, text: string) => {
     button.hidden = !text;
@@ -850,8 +856,7 @@ function updateButtons() {
   set(rocketButton, carried === 0 ? '' : carried > 1 ? `${weapon} ×${carried}` : weapon);
   if (below >= 0 && !hintsShown.has('land')) {
     hintsShown.add('land');
-    const touch = matchMedia('(pointer: coarse)').matches;
-    addLine(`You can land here. ${touch ? 'Tap Land' : 'Press F'} to explore ${PLANETS[below].name} on foot.`);
+    addLine(`You can land here. ${howTo('Tap Land', 'Press F', 'Use act')} to explore ${PLANETS[below].name} on foot.`);
   }
 }
 
@@ -875,10 +880,9 @@ function updateCrates(dt: number) {
     connection?.sendCrates(crates.map(({ round }) => round));
     if (hintsShown.has(pickup)) return;
     hintsShown.add(pickup);
-    const touch = matchMedia('(pointer: coarse)').matches;
     addLine(
       {
-        rocket: `You picked up a rocket. ${touch ? 'Tap Rocket' : 'Press E'} to launch it.`,
+        rocket: `You picked up a rocket. ${howTo('Tap Rocket', 'Press E', 'Use rocket')} to launch it.`,
         boost: 'Boost! You fly much faster for a few seconds.',
         health: `Repaired! You got up to ${HEAL} hearts back.`,
       }[pickup],
@@ -1407,10 +1411,6 @@ function say(raw: string): boolean {
 
 const MAP_WIDTH = 41;
 const MAP_HEIGHT = 25;
-const LEGEND = {
-  '.': 'open', '#': 'rock or soil, can be dug', '*': 'crystals in rock', '=': 'unbreakable', '~': 'lava, deadly',
-  '@': 'you', S: 'your ship', C: 'chest', R: 'relic', m: 'creature', G: 'Guardian', P: 'player', o: 'lying crystal, heart or rocket',
-};
 
 /** What an agent sees. Roughly what's on the screen, in words and numbers. */
 function look() {
@@ -1448,6 +1448,7 @@ function look() {
   const common = {
     playing: true,
     online: connection !== null,
+    connecting: attempts > 0,
     place: seen ? PLANETS[surface.planet].name : 'space',
     can: {
       land: below >= 0 ? PLANETS[below].name : null,
@@ -1521,10 +1522,10 @@ function look() {
     creatures: view,
     chests: near(chests.map(({ x, y }) => toward(x, y)), 200, 5),
     shots: near(shots.map(({ x, y, vx, vy }) => ({ ...toward(x, y + 7), flying: degrees(Math.atan2(vy, vx)) })), 200, 10),
-    shop: SHOP.filter(({ id }) => !surface.upgrades.has(id)).map(({ id, name, about, cost }) => ({ item: id, name, about, cost })),
+    // Only where they can buy something
+    shop: SHOP.filter(({ id }) => surface.atShip && !surface.upgrades.has(id)).map(({ id, name, about, cost }) => ({ item: id, name, about, cost })),
     blockSize: TILE,
     map: map.map((row) => row.join('')),
-    legend: LEGEND,
   };
 }
 

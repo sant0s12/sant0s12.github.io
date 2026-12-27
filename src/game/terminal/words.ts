@@ -1,0 +1,135 @@
+/** Turns commands into controls, and what the agent sees into short text. */
+import type { GameEvent, Held } from '../agent.ts';
+
+export type Step = { controls: Held; seconds: number };
+
+const MAX_SECONDS = 30;
+const WORDS: Record<string, Held> = {
+  left: { move: -1, turn: -1 },
+  right: { move: 1, turn: 1 },
+  up: { up: true },
+  thrust: { thrust: 1 },
+  fire: { fire: true },
+};
+const NUMBERS = ['heading', 'turn', 'thrust', 'move', 'aim'];
+
+/** `thrust heading=90 1.5 then fire 1` */
+export function parsePress(args: string[]): Step[] {
+  const steps: Step[] = [];
+  const words = args.flatMap((arg) => arg.trim().split(/[\s+]+/)).filter(Boolean);
+  let step: Step = { controls: {}, seconds: 0 };
+  const finish = () => {
+    steps.push({ ...step, seconds: step.seconds || 0.5 });
+    step = { controls: {}, seconds: 0 };
+  };
+  for (const word of words) {
+    const [name, value] = word.toLowerCase().split('=');
+    const amount = Number(value ?? name.replace(/s$/, ''));
+    if (name === 'then') finish();
+    else if (value === undefined && Object.hasOwn(WORDS, name)) Object.assign(step.controls, WORDS[name]);
+    else if (value === undefined && amount > 0) step.seconds = Math.min(MAX_SECONDS, amount);
+    else if (value && NUMBERS.includes(name) && Number.isFinite(amount)) Object.assign(step.controls, { [name]: amount });
+    else throw new Error(`I don't know "${word}". Try: press right up fire aim=0 1.5`);
+  }
+  finish();
+  return steps;
+}
+
+type Spot = { direction: number; distance: number };
+type View = {
+  playing: boolean;
+  online: boolean;
+  connecting: boolean;
+  place: string;
+  can: { land: string | null; takeOff: boolean; rocket: boolean };
+  players: (Partial<Spot> & { name: string; agent: boolean; coop: string; place: string; hearts?: number; vx?: number; vy?: number; aboard?: boolean; shielded?: boolean })[];
+  you: {
+    name: string; kills: number; rockets: number; crystals: number; relics: string[]; upgrades: string[]; shipHearts: number;
+    alive: boolean; hearts: number; x: number; y: number; vx: number; vy: number;
+    heading?: number; shielded?: boolean; boosting?: boolean; phase?: string; onGround?: boolean; fuel?: number;
+  };
+  planets?: (Spot & { name: string; relicFound: boolean })[];
+  crates?: (Spot & { holds: string })[];
+  rocketsAfterYou?: Spot[];
+  bullets?: (Spot & { flying: number })[];
+  ship?: Spot;
+  relic?: (Spot & { name: string }) | null;
+  lostCrystals?: (Spot & { amount: number }) | null;
+  creatures?: (Spot & { kind: string; hearts: number })[];
+  chests?: Spot[];
+  shots?: (Spot & { flying: number })[];
+  shop?: { item: string; about: string; cost: number }[];
+  map?: string[];
+};
+
+const COOP: Record<string, string> = { asked: 'you asked for co-op', wants: 'WANTS CO-OP WITH YOU', team: 'co-op partner' };
+const at = ({ direction, distance }: Spot) => `${distance} away at ${direction}°`;
+const speed = (vx = 0, vy = 0) => {
+  const fast = Math.round(Math.hypot(vx, vy));
+  return fast < 5 ? 'standing still' : `moving ${fast}/s towards ${(Math.round((Math.atan2(vy, vx) * 180) / Math.PI) + 360) % 360}°`;
+};
+const count = (amount: number, thing: string) => `${amount} ${thing}${amount === 1 ? '' : 's'}`;
+const list = (title: string, items: string[] = []) => (items.length ? [`${title}: ${items.join('; ')}`] : []);
+
+export function describe(seen: object): string {
+  const view = seen as View;
+  if (!view.playing) return "You're not in the game.";
+  const { you, can } = view;
+  const landed = view.map !== undefined;
+  const lines: string[] = [];
+
+  const state = !you.alive
+    ? you.phase === 'down' ? 'landing' : you.phase === 'up' ? 'taking off' : 'DEAD, back in a moment'
+    : [
+        `${you.hearts} of 5 hearts`,
+        landed ? (you.onGround ? 'on the ground' : 'in the air') : `pointing to ${you.heading}°`,
+        speed(you.vx, you.vy),
+        landed && `jetpack fuel ${you.fuel}`,
+        you.shielded && 'shielded',
+        you.boosting && 'boosting',
+      ].filter(Boolean).join(', ');
+  lines.push(`You (${landed ? `on ${view.place}` : 'in space'}): ${state}`);
+  lines.push(
+    [
+      `Have: ${count(you.crystals, 'crystal')}, ${count(you.rockets, landed ? 'bomb' : 'rocket')}, ${count(you.kills, 'kill')}`,
+      landed && `ship ${you.shipHearts} of 5 hearts`,
+      you.upgrades.length && `upgrades: ${you.upgrades.join(', ')}`,
+      `relics ${you.relics.length} of 4${you.relics.length ? ` (${you.relics.join(', ')})` : ''}`,
+    ].filter(Boolean).join(', '),
+  );
+  const options = [can.land && `land on ${can.land}`, can.takeOff && 'take off, buy', can.rocket && (landed ? 'throw a bomb' : 'launch a rocket')].filter(Boolean);
+  if (options.length) lines.push(`Can: ${options.join(', ')}`);
+
+  const players = view.players.map(({ name, agent, coop, place, hearts, direction, distance, vx, vy, aboard, shielded }) =>
+    [
+      `${name}${agent ? ' (agent)' : ''}`,
+      place === 'away' ? 'away' : place === 'space' ? 'in space' : `on ${place}`,
+      hearts !== undefined && count(hearts, 'heart'),
+      distance !== undefined && at({ direction: direction!, distance }),
+      vx !== undefined && speed(vx, vy),
+      aboard && 'in the ship',
+      shielded && 'shielded',
+      COOP[coop],
+    ].filter(Boolean).join(', '),
+  );
+  if (players.length) lines.push(...list('Players', players));
+  else lines.push(!view.online ? 'Players: none, offline' : view.connecting ? 'Players: connecting to somebody' : 'Players: nobody else yet');
+
+  lines.push(...list('Rockets chasing you', view.rocketsAfterYou?.map(at)));
+  const flying = (shot: Spot & { flying: number }) => `${at(shot)} flying to ${shot.flying}°`;
+  lines.push(...list('Bullets', view.bullets?.map(flying)), ...list('Shots at you', view.shots?.map(flying)));
+  lines.push(...list('Creatures', view.creatures?.map((one) => `${one.kind}, ${count(one.hearts, 'heart')}, ${at(one)}`)));
+  lines.push(...list('Planets', view.planets?.map((one) => `${one.name} ${at(one)}${one.relicFound ? ' (relic found)' : ''}`)));
+  lines.push(...list('Crates', view.crates?.slice(0, 5).map((one) => `${one.holds} ${at(one)}`)));
+  if (view.relic) lines.push(`Relic: ${view.relic.name}, ${at(view.relic)}`);
+  if (view.lostCrystals) lines.push(`Your lost crystals: ${view.lostCrystals.amount}, ${at(view.lostCrystals)}`);
+  lines.push(...list('Chests', view.chests?.map(at)));
+  if (view.ship) lines.push(`Your ship: ${at(view.ship)}`);
+  lines.push(...list('Workshop', view.shop?.map(({ item, about, cost }) => `${item} ${cost} crystals (${about})`)));
+  if (view.map) lines.push(...view.map);
+  return lines.join('\n');
+}
+
+/** Quotes what others write, so it can't pass as part of the game's own text. */
+export const tellEvents = (events: GameEvent[]) =>
+  events.map(({ from, text }) => (from === undefined ? `* ${text}` : `* ${from} says: ${JSON.stringify(text)}`)).join('\n');

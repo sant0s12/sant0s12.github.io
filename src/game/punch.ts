@@ -101,6 +101,8 @@ const HEAD_START = 2500;
 const PATIENCE = 4000;
 /** Carries the tunnel key in the session description. Trystero signs all fingerprints, so nobody can swap it. */
 const KEY_LINE = /^a=fingerprint:x-tunnel ([0-9a-f]{130})\r?\n?/m;
+/** Sent by players who can't connect directly at all, so nobody waits for that. */
+const RELAY_ONLY = 'a=x-relay-only\r\n';
 /** Limits how much checking other players can make this browser do. */
 const MAX_SWARMS = 6;
 
@@ -133,6 +135,7 @@ export function punchingConnection(certificate: RTCCertificate, tunnelKey: Tunne
     #ended = false;
     #theirKey = '';
     #relayOnly: boolean;
+    #skipDirect = false;
     #tunnel: Tunnel | null = null;
 
     constructor(config?: RTCConfiguration) {
@@ -153,7 +156,9 @@ export function punchingConnection(certificate: RTCCertificate, tunnelKey: Tunne
         iceConnectionState: {
           get: state(() => super.iceConnectionState, (pc) => pc.iceConnectionState, 'checking'),
         },
-        localDescription: { get: () => withKey(super.localDescription, tunnelKey.publicKey) },
+        localDescription: {
+          get: () => withKey(super.localDescription, tunnelKey.publicKey, this.#relayOnly ? RELAY_ONLY : ''),
+        },
         remoteDescription: { get: () => withKey(super.remoteDescription, this.#theirKey) },
         ondatachannel: {
           get: () => onChannel,
@@ -203,8 +208,9 @@ export function punchingConnection(certificate: RTCCertificate, tunnelKey: Tunne
     async setRemoteDescription(description: RTCSessionDescriptionInit) {
       const sdp = description.sdp ?? '';
       this.#theirKey = KEY_LINE.exec(sdp)?.[1] ?? '';
+      if (sdp.includes(RELAY_ONLY.trim())) this.#skipDirect = true;
       try {
-        await super.setRemoteDescription({ type: description.type, sdp: sdp.replace(KEY_LINE, '') });
+        await super.setRemoteDescription({ type: description.type, sdp: sdp.replace(KEY_LINE, '').replace(RELAY_ONLY, '') });
       } catch (error) {
         diagnostics.log(`can't use ${description.type}: ${error}`);
         throw error;
@@ -213,7 +219,7 @@ export function punchingConnection(certificate: RTCCertificate, tunnelKey: Tunne
       if (this.#channel.attached || this.#ended) return;
       track(this, true);
       for (const line of sdp.split('\n')) this.#look(line);
-      this.#timer ??= this.#relayOnly
+      this.#timer ??= this.#relayOnly || this.#skipDirect
         ? setTimeout(() => this.#skipToTunnel(), 300)
         : setTimeout(() => this.#considerSwarm(), HEAD_START);
     }
@@ -351,9 +357,9 @@ export function sharedSalt(local: string, remote: string) {
   return [...new Set(lines)].sort().join('|');
 }
 
-const withKey = (description: RTCSessionDescription | null, key: string) =>
+const withKey = (description: RTCSessionDescription | null, key: string, more = '') =>
   description && key
-    ? { type: description.type, sdp: `${description.sdp}a=fingerprint:x-tunnel ${key}\r\n` }
+    ? { type: description.type, sdp: `${description.sdp}a=fingerprint:x-tunnel ${key}\r\n${more}` }
     : description;
 
 function remember(seen: Map<string, Set<number>>, { ip, port }: { ip: string; port: number }) {
