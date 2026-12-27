@@ -1,8 +1,9 @@
 name: Deploy to GitHub Pages
 
+# main is the live site. The staging branch is published with it, under /staging.
 on:
   push:
-    branches: [main]
+    branches: [main, staging]
   workflow_dispatch:
 
 permissions:
@@ -15,7 +16,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Pages only accepts deployments from main, so a push to staging starts one there.
+  staging:
+    if: github.ref_name == 'staging'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run deploy.yml --ref main --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   build:
+    if: github.ref_name != 'staging'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,6 +41,20 @@ jobs:
       - run: pnpm build
         env:
           SITE_URL: https://delossantos.ch
+      # A missing or broken staging branch must not hold up the live site.
+      - uses: actions/checkout@v4
+        id: staging
+        continue-on-error: true
+        with:
+          ref: staging
+          path: .staging
+      - if: steps.staging.outcome == 'success'
+        continue-on-error: true
+        working-directory: .staging
+        run: pnpm install --frozen-lockfile && pnpm build && mv dist ../dist/staging
+        env:
+          SITE_URL: https://delossantos.ch
+          BASE_PATH: /staging
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ./dist

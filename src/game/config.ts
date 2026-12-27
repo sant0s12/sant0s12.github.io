@@ -1,8 +1,11 @@
+/** The test version at /staging has its own arena and sends no alerts. */
+const staging = import.meta.env.BASE_URL !== '/';
+
 /** Settings for the /play arena. Everything here ships to the browser, so no secrets. */
 export const gameConfig = {
   /** Namespace on the public Nostr relays that introduce players to each other. */
   appId: 'delossantos.ch/play',
-  roomId: 'arena',
+  roomId: staging ? 'arena-staging' : 'arena',
   maxPlayers: 8,
 
   /**
@@ -10,7 +13,7 @@ export const gameConfig = {
    * ntfy app. It is publicly readable, so alerts never contain visitor details.
    * If someone spams it, change it here. Empty string turns alerts off.
    */
-  ntfyTopic: 'arena-e70bf23838e466b1',
+  ntfyTopic: staging ? '' : 'arena-e70bf23838e466b1',
   /** Alerts are only sent from this hostname, never from dev or previews. */
   alertHostname: 'delossantos.ch',
 
