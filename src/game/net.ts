@@ -67,7 +67,7 @@ export const relayStates = () =>
 
 /** Loaded on demand, so nobody downloads the networking code without joining. */
 export async function connect(name: string, isAgent: boolean, wild: boolean, on: Handlers) {
-  const { joinRoom, getRelaySockets, importUserIdentity, setRelayConnectivity } = await import('trystero');
+  const { joinRoom, getRelaySockets, importUserIdentity, clearUserIdentity, setRelayConnectivity } = await import('trystero');
   const { appId, maxPlayers, hostId, turn } = gameConfig;
   const roomId = gameConfig.roomId + (wild ? '-wild' : '');
 
@@ -90,6 +90,9 @@ export async function connect(name: string, isAgent: boolean, wild: boolean, on:
     },
   });
   const relays: string[] = [];
+  // Gives us a new player ID. Relays keep messages for a minute, so after joining again
+  // with the same one, the others would answer offers from the last game.
+  await clearUserIdentity(appId);
   const room = joinRoom(
     {
       appId,

@@ -418,6 +418,10 @@ import Base from "@/layouts/Base.astro";
     font-size: 1.15rem;
   }
 
+  #game #studio .tabs button {
+    padding: 0 0.42rem;
+  }
+
   #studio .tabs button:last-child {
     margin-left: auto !important;
   }
@@ -743,6 +747,16 @@ import Base from "@/layouts/Base.astro";
   }
 
   /* Phones and tablets: on-screen controls, and the game fills the screen. */
+  @media (max-width: 30rem) {
+    #game .bar {
+      gap: 0.45rem;
+    }
+
+    #game .bar > button {
+      padding: 0 0.6rem;
+    }
+  }
+
   @media (pointer: coarse) {
     #game.playing #fire {
       display: block;

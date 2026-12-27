@@ -1191,7 +1191,8 @@ export class Surface {
       if (`${lines.at(-1)} ${word}`.length > 28 && lines.at(-1)) lines.push(word);
       else lines[lines.length - 1] = `${lines.at(-1)} ${word}`.trim();
     }
-    lines.forEach((line, i) => this.#host.label(line, x, y - (lines.length - 1 - i) * 8, 18, color));
+    // From the bottom, because later ones make room upwards
+    lines.reverse().forEach((line, i) => this.#host.label(line, x, y - i * 8, 18, color));
   }
 
   #paintSky(width: number, height: number) {

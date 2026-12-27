@@ -67,7 +67,7 @@ export class Coach {
     const boxHeight = lines.length * line + 14 * ratio;
     const at = tip.at ? { x: tip.at.x * size, y: tip.at.y * size } : null;
     const gap = 34 * ratio;
-    const top = 62 * ratio;
+    const top = 124 * ratio; // below the buttons
     const below = at !== null && at.y - gap - boxHeight < top;
     const left = Math.min(width - boxWidth - 8 * ratio, Math.max(8 * ratio, (at?.x ?? width / 2) - boxWidth / 2));
     const up = at ? (below ? at.y + gap : at.y - gap - boxHeight) : height * 0.22;

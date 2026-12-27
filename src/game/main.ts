@@ -299,7 +299,8 @@ async function start(online: boolean, name = nameInput.value, anythingGoes = fal
   stage.focus({ preventScroll: true });
   resize();
   lastFrame = performance.now();
-  requestAnimationFrame(frame);
+  cancelAnimationFrame(nextFrame);
+  nextFrame = requestAnimationFrame(frame);
   tickInBackground();
   if (!online) return;
 
@@ -1497,11 +1498,14 @@ function step(now: number) {
   update(dt, now);
 }
 
+let nextFrame = 0;
 function frame(now: number) {
   if (!playing) return;
   step(now);
   draw(now);
-  requestAnimationFrame(frame);
+  // Only one loop, also for whoever leaves and joins again at once
+  cancelAnimationFrame(nextFrame);
+  nextFrame = requestAnimationFrame(frame);
 }
 
 /** Browsers stop drawing hidden tabs, where agents often play. Timers in workers keep running. */
@@ -1756,7 +1760,7 @@ function draw(now: number) {
   }
   if (playing) {
     drawHud();
-    making.drawTexts(art.width);
+    making.drawTexts(art.width, ratio / pixel);
     drawStick();
   }
   ctx.imageSmoothingEnabled = false;
@@ -1764,15 +1768,26 @@ function draw(now: number) {
   // Text is drawn at full size, or names would be unreadable.
   ctx.textAlign = 'center';
   ctx.lineJoin = 'round';
-  for (const { text, x, y, size, color } of labels) {
+  const taken: { x: number; y: number; width: number }[] = [];
+  const height = 15 * ratio;
+  for (const { text, x, y: wanted, size, color } of labels) {
     ctx.font = `${Math.round(size * ratio)}px ${FONT}`;
+    // Moves up a bit instead of covering another one
+    const width = ctx.measureText(text).width;
+    let y = wanted;
+    for (let i = 0; i < 4; i++) {
+      const other = taken.find((one) => Math.abs(one.x - x * pixel) < (one.width + width) / 2 && Math.abs(one.y - y * pixel) < height);
+      if (!other) break;
+      y = (other.y - height) / pixel;
+    }
+    taken.push({ x: x * pixel, y: y * pixel, width });
     ctx.lineWidth = 4 * ratio;
     ctx.strokeStyle = '#14101f';
     ctx.strokeText(text, x * pixel, y * pixel);
     ctx.fillStyle = color;
     ctx.fillText(text, x * pixel, y * pixel);
   }
-  if (playing) coach.draw(ctx, Math.min(0.1, (now - lastDraw) / 1000), pixel, ratio, FONT);
+  if (playing && !making.announcing) coach.draw(ctx, Math.min(0.1, (now - lastDraw) / 1000), pixel, ratio, FONT);
   lastDraw = now;
 }
 

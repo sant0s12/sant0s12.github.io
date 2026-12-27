@@ -175,6 +175,7 @@ Object.assign(globalThis, {
   devicePixelRatio: 1,
   matchMedia: () => ({ matches: false }),
   requestAnimationFrame: (run: (now: number) => void) => setTimeout(() => run(performance.now()), 16),
+  cancelAnimationFrame: (timer: ReturnType<typeof setTimeout>) => clearTimeout(timer),
   ResizeObserver: class {
     observe() {}
   },

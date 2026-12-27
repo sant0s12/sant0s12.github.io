@@ -368,19 +368,24 @@ export class Making {
     this.#host.label(goal.name, at.x, at.y - radius - 5, 19, '#ffe15a');
   }
 
-  /** Announcements and the current goal, at the top */
-  drawTexts(width: number) {
-    const { label, now, nameOf, selfId } = this.#host;
+  get announcing() {
+    return this.#banner !== null && this.#host.now() < this.#banner.until;
+  }
+
+  /** Announcements and the current goal, below the buttons. `unit` is the size of a CSS pixel. */
+  drawTexts(width: number, unit: number) {
+    const { label, nameOf, selfId } = this.#host;
     const running = this.#current;
     if (running) {
       const { quest, done } = running;
-      label(`${quest.title} ${done + 1}/${quest.goals.length}: ${quest.goals[done].name}`, width / 2, 58, 19, '#ffe15a');
+      label(`${quest.title} ${done + 1}/${quest.goals.length}: ${quest.goals[done].name}`, width / 2, 138 * unit, 19, '#ffe15a');
     }
-    if (!this.#banner || now() > this.#banner.until) return;
+    if (!this.#banner || !this.announcing) return;
     const { by, text } = this.#banner;
-    label(text, width / 2, 80, Math.max(20, Math.min(38, 900 / text.length)), '#ffffff');
+    const wide = (width / unit) * 1.9;
+    label(text, width / 2, 172 * unit, Math.max(16, Math.min(38, wide / text.length)), '#ffffff');
     // So that nobody takes it for the game itself
-    label(`– ${by === selfId() ? 'you' : nameOf(by)}`, width / 2, 90, 17, '#cfd3ff');
+    label(`– ${by === selfId() ? 'you' : nameOf(by)}`, width / 2, 192 * unit, 17, '#cfd3ff');
   }
 
   /** For agents */

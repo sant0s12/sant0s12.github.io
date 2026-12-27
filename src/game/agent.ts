@@ -98,7 +98,10 @@ export function exposeToAgents(host: Host) {
   const api = {
     help: () => guide,
     async join(name: string, { practice = false, wild = false } = {}) {
-      if (host.playing()) host.leave();
+      if (host.playing()) {
+        host.leave();
+        await sleep(1.5); // for the goodbye
+      }
       held = {};
       driver = null;
       events = [];
