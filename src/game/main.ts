@@ -31,12 +31,14 @@ import {
   botControls,
   cleanText,
   crateSpot,
+  damageOf,
   delta,
   hits,
   makeBullet,
   makeRocket,
   packState,
   pickupOf,
+  sideOf,
   spawnShip,
   stepBullet,
   stepRocket,
@@ -52,7 +54,7 @@ import {
 } from './sim';
 
 type Player = { name: string; isHost: boolean; relayed: boolean; latency: number | null; hue: number; state: RemoteState | null; seen: number };
-type Spark = { x: number; y: number; vx: number; vy: number; life: number };
+type Spark = { x: number; y: number; vx: number; vy: number; life: number; smoke?: boolean };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const game = $('game');
@@ -93,7 +95,7 @@ let rockets: Rocket[] = [];
 let carried = 0;
 let launched = 0;
 let botRocketIn = 0;
-const hintsShown = new Set<Pickup>();
+const hintsShown = new Set<Pickup | 'wing' | 'engine'>();
 /** `wait` is the time until the crate shows up at its new spot. */
 let crates: { round: number; wait: number }[] = [];
 let players = new Map<string, Player>();
@@ -523,10 +525,35 @@ function launchRocket() {
   connection?.sendLaunch(rocket);
 }
 
-function damageShip(amount: number, owner: string, how: string) {
+type Flying = { x: number; y: number };
+
+/** Takes health and lets parts break off on the side that was hit. */
+function hurt(target: Ship, amount: number, from: Flying) {
+  const before = damageOf(target.hp);
+  if (!before.wing) target.weakSide = sideOf(target, from);
+  target.hp -= amount;
+  const after = damageOf(target.hp);
+  if (after.wing !== before.wing || after.engine !== before.engine || after.bothWings !== before.bothWings) {
+    explode(target.x, target.y, 14);
+  }
+}
+
+function damageShip(amount: number, owner: string, how: string, from: Flying) {
   if (ship.shield > 0) return;
-  ship.hp -= amount;
-  if (ship.hp > 0) return;
+  hurt(ship, amount, from);
+  if (ship.hp > 0) {
+    const { engine, wing } = damageOf(ship.hp);
+    const part = engine ? 'engine' : wing ? 'wing' : null;
+    if (!part || hintsShown.has(part)) return;
+    hintsShown.add(part);
+    const side = ship.weakSide > 0 ? 'right' : 'left';
+    addLine(
+      part === 'engine'
+        ? `Your ${side} engine is dead, so the ship pulls to the ${side}. Heart crates repair it.`
+        : `You lost your ${side} wing, so you turn slower. Heart crates repair it.`,
+    );
+    return;
+  }
   ship.hp = 0;
   explode(ship.x, ship.y);
   ship.respawn = RESPAWN_TIME;
@@ -537,9 +564,9 @@ function damageShip(amount: number, owner: string, how: string) {
   addLine(`${nameOf(owner)}${how}`);
 }
 
-function damageBot(amount: number) {
+function damageBot(amount: number, from: Flying) {
   if (!bot || bot.shield > 0) return;
-  bot.hp -= amount;
+  hurt(bot, amount, from);
   if (bot.hp > 0) return;
   explode(bot.x, bot.y);
   bot.respawn = RESPAWN_TIME;
@@ -599,10 +626,26 @@ function updateRockets(dt: number, now: number) {
     if (mine) connection?.sendRocketEnd(rocket.owner, rocket.id, Boolean(shot));
     if (shot) {
       addLine(mine ? 'You destroyed a rocket' : 'The bot destroyed your rocket');
-    } else if (mine) damageShip(ROCKET_DAMAGE, rocket.owner, "'s rocket got you");
-    else damageBot(ROCKET_DAMAGE);
+    } else if (mine) damageShip(ROCKET_DAMAGE, rocket.owner, "'s rocket got you", rocket);
+    else damageBot(ROCKET_DAMAGE, rocket);
   }
   rockets = rockets.filter((rocket) => rocket.life > 0);
+}
+
+/** Damaged ships trail smoke, and fire just before the end. */
+function smoke(at: Flying, look: Pick<Ship, 'hp' | 'angle' | 'weakSide'>, dt: number) {
+  if (look.hp <= 0 || look.hp > 3 || Math.random() > dt * (look.hp === 3 ? 7 : look.hp === 2 ? 22 : 32)) return;
+  // From the dead engine
+  const [cos, sin] = [Math.cos(look.angle), Math.sin(look.angle)];
+  const side = look.weakSide * 8;
+  sparks.push({
+    x: wrap(at.x - cos * 15 - sin * side),
+    y: wrap(at.y - sin * 15 + cos * side),
+    vx: Math.random() * 30 - 15,
+    vy: Math.random() * 30 - 15,
+    life: 0.7,
+    smoke: look.hp > 1 || Math.random() < 0.6,
+  });
 }
 
 function update(dt: number, now: number) {
@@ -648,11 +691,11 @@ function update(dt: number, now: number) {
     if (bullet.owner !== selfId && ship.respawn <= 0 && hits(bullet, ship.x, ship.y, dt)) {
       bullet.life = 0;
       explode(bullet.x, bullet.y, 5);
-      damageShip(1, bullet.owner, ' shot you down');
+      damageShip(1, bullet.owner, ' shot you down', bullet);
     } else if (bullet.owner !== BOT && bot && bot.respawn <= 0 && hits(bullet, bot.x, bot.y, dt)) {
       bullet.life = 0;
       explode(bullet.x, bullet.y, 5);
-      damageBot(1);
+      damageBot(1, bullet);
     } else {
       for (const [id, player] of players) {
         if (bullet.owner === id || !isHere(player, now) || player.state!.hp <= 0) continue;
@@ -666,6 +709,11 @@ function update(dt: number, now: number) {
   }
   bullets = bullets.filter((bullet) => bullet.life > 0);
 
+  if (ship.respawn <= 0) smoke(ship, ship, dt);
+  if (bot && bot.respawn <= 0) smoke(bot, bot, dt);
+  for (const player of players.values()) {
+    if (isHere(player, now)) smoke(remotePosition(player, now), player.state!, dt);
+  }
   for (const spark of sparks) {
     spark.x = wrap(spark.x + spark.vx * dt);
     spark.y = wrap(spark.y + spark.vy * dt);
@@ -743,7 +791,7 @@ const toScreen = (x: number, y: number) => ({
 });
 
 type Point = { x: number; y: number };
-type Drawable = { angle: number; hp: number; thrusting: boolean; boost?: number; boosting?: boolean };
+type Drawable = { angle: number; hp: number; weakSide: number; thrusting: boolean; boost?: number; boosting?: boolean };
 
 function drawFlame(at: Point, angle: number, from: number, length: number) {
   for (let i = 0; i < length; i++) {
@@ -762,11 +810,12 @@ function drawShip(at: Point, look: Drawable, tint: Tint, shielded: boolean, name
     const boosting = look.boosting || (look.boost ?? 0) > 0;
     // One flame per engine
     for (const side of [-3.6, 3.6]) {
+      if (damageOf(look.hp).engine && Math.sign(side) === look.weakSide) continue;
       const engine = { x: at.x - Math.sin(look.angle) * side, y: at.y + Math.cos(look.angle) * side };
       drawFlame(engine, look.angle, 10, (boosting ? 12 : 4) + Math.random() * 4);
     }
   }
-  putShip(pen, at.x, at.y, look.angle, tint);
+  putShip(pen, at.x, at.y, look.angle, tint, look.hp, look.weakSide);
   if (shielded) putRing(pen, at.x, at.y, 15, tint.light);
   if (look.hp < MAX_HP) putBar(pen, at.x, at.y + 17, look.hp / MAX_HP);
   if (name) labels.push({ text: name, x: at.x, y: at.y - 18, size: 19, color: tint.light });
@@ -819,6 +868,15 @@ function drawWorld(now: number) {
   });
   for (const spark of sparks) {
     const at = toScreen(spark.x, spark.y);
+    if (spark.smoke) {
+      // Grows and fades
+      const puff = Math.round(2 + (0.7 - spark.life) * 4);
+      pen.globalAlpha = Math.min(0.75, spark.life * 1.6);
+      pen.fillStyle = spark.life > 0.4 ? '#8d87a3' : '#b3adc6';
+      pen.fillRect(Math.round(at.x - puff / 2), Math.round(at.y - puff / 2), puff, puff);
+      pen.globalAlpha = 1;
+      continue;
+    }
     const size = spark.life > 0.3 ? 2 : 1;
     pen.fillStyle =
       spark.life > 0.5 ? '#fff3a8' : spark.life > 0.33 ? '#ffb02e' : spark.life > 0.16 ? '#e5482d' : '#6d6780';

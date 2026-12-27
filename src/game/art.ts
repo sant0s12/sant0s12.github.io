@@ -1,6 +1,6 @@
 /** Pixel art, drawn from text grids and a bit of noise, so there are no image files. */
 
-import type { Pickup } from './sim';
+import { damageOf, type Pickup } from './sim';
 
 type Palette = Record<string, string>;
 type Sprite = { rows: string[]; palette: Palette };
@@ -130,7 +130,14 @@ const WING = [[4, 1.5], [-3.5, 9], [-7.5, 9.5], [-5.5, 2]];
 const FIN = [[-3, 1], [-7, 4], [-9, 4], [-7.5, 1]];
 const HULL = [[11.5, 0], [6, 2.1], [-1, 3.1], [-7, 2.4], [-8, 0]];
 
-function renderShip(tint: Tint, angle: number) {
+/** What is left of a wing */
+const STUMP = [[4, 1.5], [0.6, 4.9], [-1, 4.2], [-2.4, 6.3], [-3.9, 4.7], [-5.9, 5.6], [-5.5, 2]];
+const BURNT = '#2c2536';
+
+function renderShip(tint: Tint, angle: number, hp: number, weakSide: number) {
+  const broken = damageOf(hp);
+  const lostWing = (side: number) => broken.bothWings || (broken.wing && side === weakSide);
+  const lostEngine = (side: number) => broken.engine && side === weakSide;
   const size = 27;
   const { canvas, ctx } = makeCanvas(size, size);
   ctx.translate(size / 2, size / 2);
@@ -154,27 +161,39 @@ function renderShip(tint: Tint, angle: number) {
   ctx.strokeStyle = ctx.fillStyle = OUTLINE;
   ctx.lineWidth = 2;
   for (const side of [1, -1]) {
-    for (const part of [WING, HULL, FIN]) {
+    for (const part of [lostWing(side) ? STUMP : WING, HULL, FIN]) {
       shape(part, side);
       ctx.stroke();
     }
     ctx.fillRect(-10, side * 3.6 - 2.2, 6, 4.4);
-    ctx.fillRect(-7, side * 8.8 - 1.7, 11, 3.4);
+    if (!lostWing(side)) ctx.fillRect(-7, side * 8.8 - 1.7, 11, 3.4);
   }
   for (const side of [1, -1]) {
     // Light comes from the top left, so the sides change places as the ship turns.
     const lit = (Math.sin(angle) - Math.cos(angle)) * side * Math.SQRT1_2;
     const wing = lit > 0.35 ? tint.light : lit > -0.35 ? tint.base : tint.dark;
-    fill(WING, side, wing);
-    // A stripe across the wing
-    fill([[0.3, 5.2], [-1.4, 6.9], [-6.9, 7.3], [-6.4, 5.4]], side, lit > 0 ? '#f4f6ff' : '#aeb5cc');
-    box(-6, side * 8.8, 9, 1.5, lit > 0 ? metal.G : metal.g);
-    box(-9, side * 3.6, 5, 2.6, lit > 0 ? metal.g : metal.k);
-    box(-9.2, side * 3.6, 1.4, 2.6, '#ff9d3c');
+    if (lostWing(side)) {
+      fill(STUMP, side, BURNT);
+      fill([[4, 1.5], [1.2, 4], [-5.6, 4], [-5.5, 2]], side, wing);
+    } else {
+      fill(WING, side, wing);
+      // A stripe across the wing
+      fill([[0.3, 5.2], [-1.4, 6.9], [-6.9, 7.3], [-6.4, 5.4]], side, lit > 0 ? '#f4f6ff' : '#aeb5cc');
+      box(-6, side * 8.8, 9, 1.5, lit > 0 ? metal.G : metal.g);
+    }
+    if (lostEngine(side)) {
+      box(-8, side * 3.6, 4, 2.6, BURNT);
+    } else {
+      box(-9, side * 3.6, 5, 2.6, lit > 0 ? metal.g : metal.k);
+      box(-9.2, side * 3.6, 1.4, 2.6, '#ff9d3c');
+    }
     fill(HULL, side, lit > 0 ? tint.light : tint.base);
     fill([[11.5, 0], [7.2, 1.7], [7.2, 0]], side, lit > 0 ? '#f4f6ff' : metal.G);
   }
   box(-7, 0, 5, 1.2, tint.dark);
+  // Scorch marks, more with every hit
+  const marks = [[-2.5, 2.6, 2.4], [5.6, 0.9, 1.6], [-4.6, -1.6, 2.2], [0.2, -2.4, 2]];
+  for (const [x, y, size] of marks.slice(0, Math.max(0, 5 - hp))) box(x, y * weakSide, size, size * 0.8, BURNT);
   ctx.fillStyle = OUTLINE;
   ctx.beginPath();
   ctx.ellipse(2.4, 0, 3.9, 2, 0, 0, Math.PI * 2);
@@ -189,8 +208,9 @@ function renderShip(tint: Tint, angle: number) {
 
 type Ctx = CanvasRenderingContext2D;
 
-export function putShip(ctx: Ctx, x: number, y: number, angle: number, tint: Tint) {
-  const image = cached(`ship ${tint.base}`, angle, (turned) => renderShip(tint, turned));
+export function putShip(ctx: Ctx, x: number, y: number, angle: number, tint: Tint, hp: number, weakSide: number) {
+  const key = `ship ${tint.base} ${hp} ${weakSide}`;
+  const image = cached(key, angle, (turned) => renderShip(tint, turned, hp, weakSide));
   ctx.drawImage(image, Math.round(x - image.width / 2), Math.round(y - image.height / 2));
 }
 export const putRocket = (ctx: Ctx, x: number, y: number, angle: number, tint: Tint) =>

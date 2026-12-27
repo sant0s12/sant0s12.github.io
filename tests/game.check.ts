@@ -19,6 +19,7 @@ import {
   parseShot,
   parseState,
   rateLimiter,
+  sideOf,
   spawnShip,
   stepBullet,
   stepRocket,
@@ -117,6 +118,30 @@ racer.boost = 4;
 assert.ok(topSpeed(3) > normal * 1.5);
 assert.equal(parseState(packState(racer))?.boosting, true);
 assert.ok(topSpeed(4) < normal * 1.05);
+// Damage makes a ship slower, clumsier, and pull towards the dead engine.
+const fly = (hp: number, weakSide: number, input: Partial<typeof go>) => {
+  const damaged = Object.assign(spawnShip(), { hp, weakSide, angle: 0 });
+  let turned = 0;
+  let fastest = 0;
+  for (let i = 0; i < 180; i++) {
+    const before = damaged.angle;
+    stepShip(damaged, { ...go, ...input }, 1 / 60, 'a');
+    turned += delta2(before, damaged.angle);
+    fastest = Math.max(fastest, Math.hypot(damaged.vx, damaged.vy));
+  }
+  return { turned, fastest };
+};
+const delta2 = (a: number, b: number) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
+assert.equal(fly(4, 1, {}).turned, 0);
+assert.ok(fly(2, 1, {}).turned > 1 && fly(2, -1, {}).turned < -1);
+assert.ok(fly(2, 1, { turn: -1 }).turned < -4, 'can steer against the pull');
+assert.ok(fly(1, 1, { turn: -1 }).turned < -4);
+assert.ok(fly(2, 1, {}).fastest < fly(3, 1, {}).fastest);
+const spins = [4, 3, 1].map((hp) => fly(hp, 1, { turn: 1, thrust: 0 }).turned);
+assert.ok(spins[0] > spins[1] && spins[1] > spins[2]);
+assert.equal(sideOf({ x: 5, y: 5, angle: 0 }, { x: 5, y: WORLD - 5 }), -1);
+assert.equal(sideOf({ x: 5, y: 5, angle: Math.PI }, { x: 5, y: WORLD - 5 }), 1);
+for (const weakSide of [1, -1]) assert.equal(parseState(packState({ ...spawnShip(), weakSide }))?.weakSide, weakSide);
 // Crates move somewhere else every round, spread over the whole world.
 const spots = Array.from({ length: 400 }, (_, i) => crateSpot(i % CRATES, i));
 assert.ok(spots.every((p) => p.x >= 0 && p.x < WORLD && p.y >= 0 && p.y < WORLD));
