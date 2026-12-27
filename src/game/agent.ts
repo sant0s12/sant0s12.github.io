@@ -45,6 +45,7 @@ export function exposeToAgents(host: Host) {
   let held: Held = {};
   let driver: ((view: object) => Held) | null = null;
   let lastDrive = 0;
+  let holdUntil = 0; // code outside of the game steers, see `hold`
   let presses = 0; // a newer press ends an older one early
   let events: Queued[] = [];
   let acting = false; // what follows from the agent's own command is no news
@@ -94,6 +95,17 @@ export function exposeToAgents(host: Host) {
       if (current === presses) held = {};
       return host.look();
     },
+    /** Like `press`, but returns at once, for code that keeps calling it. Lets go by itself if that code stops. */
+    hold(controls: Held, seconds = 1) {
+      needGame();
+      driver = null;
+      held = { ...controls };
+      const time = number(seconds, 0, 30) * 1000;
+      const current = ++presses;
+      holdUntil = performance.now() + time;
+      setTimeout(() => current === presses && (held = {}), time);
+      return host.look();
+    },
     drive(run: ((view: object) => Held) | null) {
       needGame();
       presses += 1;
@@ -133,7 +145,7 @@ export function exposeToAgents(host: Host) {
       const last = events.at(-1);
       const names = [...new Set([...(last?.by ?? []), by])];
       if (last?.by) events.pop();
-      add({ text: `Hit by ${names.join(' and ')}. ${hearts} ${hearts === 1 ? 'heart' : 'hearts'} left.`, loud: !driver, by: names });
+      add({ text: `Hit by ${names.join(' and ')}. ${hearts} ${hearts === 1 ? 'heart' : 'hearts'} left.`, loud: !driver && performance.now() > holdUntil, by: names });
     },
     stop() {
       active = false;

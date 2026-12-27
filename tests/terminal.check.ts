@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { describe, parsePress, tellEvents } from '../src/game/terminal/words.ts';
+import { checkSteps, describe, parsePress, tellEvents } from '../src/game/terminal/words.ts';
 
 // Presses
 assert.deepEqual(parsePress(['thrust', 'heading=90', '1.5']), [{ controls: { thrust: 1, heading: 90 }, seconds: 1.5 }]);
@@ -11,6 +11,15 @@ assert.deepEqual(parsePress([]), [{ controls: {}, seconds: 0.5 }]);
 assert.equal(parsePress(['fire', '999'])[0].seconds, 30);
 for (const wrong of ['jump', 'heading=', 'heading=x', 'constructor', 'fire=1', '-3']) {
   assert.throws(() => parsePress([wrong]), /I don't know/);
+}
+
+assert.deepEqual(checkSteps({ thrust: 1, heading: null, seconds: 2 }), [{ controls: { thrust: 1, heading: null }, seconds: 2 }]);
+assert.deepEqual(checkSteps([{ fire: true }, { up: true, seconds: 99 }]), [
+  { controls: { fire: true }, seconds: 0.5 },
+  { controls: { up: true }, seconds: 30 },
+]);
+for (const wrong of [null, 'fire', { jump: true }, { fire: 1 }, { heading: '90' }, { constructor: 1 }, [[1]]]) {
+  assert.throws(() => checkSteps(wrong));
 }
 
 // What others write stays in quotes, on one line

@@ -35,6 +35,23 @@ export function parsePress(args: string[]): Step[] {
   return steps;
 }
 
+const CONTROLS: Record<string, string> = {
+  heading: 'number', turn: 'number', thrust: 'number', move: 'number', aim: 'number', fire: 'boolean', up: 'boolean', seconds: 'number',
+};
+
+/** The same as data: `{ "thrust": 1, "heading": 90, "seconds": 1.5 }`, or a list of those */
+export function checkSteps(data: unknown): Step[] {
+  return (Array.isArray(data) ? data : [data]).slice(0, 50).map((step) => {
+    if (typeof step !== 'object' || step === null) throw new Error('Send controls like {"thrust": 1, "heading": 90, "seconds": 1.5}');
+    for (const [name, value] of Object.entries(step)) {
+      if (!Object.hasOwn(CONTROLS, name)) throw new Error(`I don't know "${name}". There are ${Object.keys(CONTROLS).join(', ')}.`);
+      if (value !== null && typeof value !== CONTROLS[name]) throw new Error(`"${name}" needs to be a ${CONTROLS[name]}.`);
+    }
+    const { seconds, ...controls } = step as Held & { seconds?: number | null };
+    return { controls, seconds: Math.min(MAX_SECONDS, Math.max(0, seconds ?? 0.5)) };
+  });
+}
+
 type Spot = { direction: number; distance: number };
 type View = {
   playing: boolean;

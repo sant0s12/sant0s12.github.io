@@ -5,7 +5,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { folder } from './socket.ts';
+import { folder } from './home.ts';
 
 const nothing = () => {};
 

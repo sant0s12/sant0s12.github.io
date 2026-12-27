@@ -1,4 +1,4 @@
-/** Where the commands reach the running game. Only this user can open it. */
+/** Where a running game keeps its files. Only this user can open the folder. */
 import { mkdirSync, statSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
@@ -13,5 +13,6 @@ const { uid: owner, mode } = statSync(folder);
 if (process.platform !== 'win32' && (owner !== uid || mode & 0o077)) {
   throw new Error(`${folder} belongs to somebody else or is open to others. Remove it first.`);
 }
-export const address =
-  process.platform === 'win32' ? `\\\\.\\pipe\\dogfight-${username}-${id}` : join(folder, 'socket');
+/** Holds the address of the running game's API. */
+export const addressFile = join(folder, 'address');
+export const logFile = join(folder, 'log.txt');
