@@ -2,6 +2,20 @@ import { diagnostics } from './relays';
 import { alertOwner, connect, relayOnly, getHostKey, setHostKey, type Connection } from './net';
 import { checkNetwork } from './punch';
 import {
+  paintSky,
+  putArrow,
+  putBar,
+  putCrate,
+  putHeart,
+  putRing,
+  putRocket,
+  putScenery,
+  putShip,
+  putSlot,
+  tintOf,
+  type Tint,
+} from './art';
+import {
   BOOST_TIME,
   CRATES,
   CRATE_DELAY,
@@ -677,16 +691,23 @@ function frame(now: number) {
 
 // ── Drawing ─────────────────────────────────────────────────────────────────
 
-let width = 0;
-let height = 0;
-let zoom = 1;
-let colors = { ink: '#000', muted: '#888', accent: '#6046ff', danger: '#d1242f', boost: '#b45309', dark: false };
+/** World units per pixel of the art. Rounded, so every pixel has the same size on the screen. */
+const PIXEL = 2.2;
+const FONT = '"Jersey 15", "Geist Sans", sans-serif';
+const OWN = tintOf(160, 70);
+const GRAY = tintOf(225, 12);
+const DANGER = tintOf(355, 85);
 
-const stars = Array.from({ length: 130 }, () => ({
-  x: Math.random() * WORLD,
-  y: Math.random() * WORLD,
-  size: Math.random() < 0.15 ? 2.5 : 1.5,
-}));
+/** Everything is drawn here first, then enlarged without smoothing. */
+const art = document.createElement('canvas');
+const pen = art.getContext('2d')!;
+let sky: HTMLCanvasElement | null = null;
+let ratio = 1; // device pixels per CSS pixel
+let pixel = 2; // device pixels per pixel of the art
+let scale = 1; // pixels of the art per world unit
+/** The view in art pixels. Doesn't wrap, so the scenery doesn't jump at the edge of the world. */
+const camera = { x: 0, y: 0, shipX: ship.x, shipY: ship.y };
+let labels: { text: string; x: number; y: number; size: number; color: string }[] = [];
 
 function hueOf(id: string) {
   let hash = 0;
@@ -694,237 +715,174 @@ function hueOf(id: string) {
   return hash % 360;
 }
 
-function readColors() {
-  const style = getComputedStyle(document.documentElement);
-  const read = (name: string) => style.getPropertyValue(name).trim();
-  colors = {
-    ink: read('--foreground'),
-    muted: read('--text-muted'),
-    accent: read('--primary'),
-    danger: read('--background') === '#141413' ? '#ff6b6b' : '#d1242f',
-    boost: read('--background') === '#141413' ? '#f5a524' : '#b45309',
-    dark: read('--background') === '#141413',
-  };
-}
-
 function resize() {
-  width = stage.clientWidth;
-  height = stage.clientHeight;
-  const ratio = Math.min(2, devicePixelRatio || 1);
+  const [width, height] = [stage.clientWidth, stage.clientHeight];
+  if (!width || !height) return;
+  ratio = Math.min(3, devicePixelRatio || 1);
   canvas.width = Math.round(width * ratio);
   canvas.height = Math.round(height * ratio);
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   // Show a similar area on every screen, and never more than one world width.
-  zoom = Math.max(Math.min(width, height) / 620, Math.max(width, height) / 1400);
+  const zoom = Math.max(Math.min(width, height) / 620, Math.max(width, height) / 1400) * ratio;
+  pixel = Math.max(1, Math.round(PIXEL * zoom));
+  scale = zoom / pixel;
+  art.width = Math.ceil(canvas.width / pixel);
+  art.height = Math.ceil(canvas.height / pixel);
+  sky = paintSky(art.width, art.height);
   if (!playing) draw(performance.now());
 }
 
+/** Rounds after adding the camera, so things that stand still don't jitter. */
 const toScreen = (x: number, y: number) => ({
-  x: width / 2 + delta(ship.x, x) * zoom,
-  y: height / 2 + delta(ship.y, y) * zoom,
+  x: Math.floor(art.width / 2) + Math.round(camera.x + delta(ship.x, x) * scale) - Math.round(camera.x),
+  y: Math.floor(art.height / 2) + Math.round(camera.y + delta(ship.y, y) * scale) - Math.round(camera.y),
 });
 
+type Point = { x: number; y: number };
 type Drawable = { angle: number; hp: number; thrusting: boolean; boost?: number; boosting?: boolean };
 
-function drawShip(at: { x: number; y: number }, look: Drawable, color: string, shielded: boolean, name = '') {
-  const size = Math.max(SHIP_RADIUS * zoom, 9);
-  ctx.save();
-  ctx.translate(at.x, at.y);
-  ctx.save();
-  ctx.rotate(look.angle);
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 2;
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  ctx.moveTo(size * 1.15, 0);
-  ctx.lineTo(-size * 0.85, size * 0.8);
-  ctx.lineTo(-size * 0.45, 0);
-  ctx.lineTo(-size * 0.85, -size * 0.8);
-  ctx.closePath();
-  ctx.stroke();
+function drawFlame(at: Point, angle: number, from: number, length: number) {
+  for (let i = 0; i < length; i++) {
+    const reach = from + i;
+    const wobble = (Math.random() - 0.5) * 2;
+    const x = Math.round(at.x - Math.cos(angle) * reach - Math.sin(angle) * wobble);
+    const y = Math.round(at.y - Math.sin(angle) * reach + Math.cos(angle) * wobble);
+    const size = i < length * 0.6 ? 2 : 1;
+    pen.fillStyle = i < length * 0.3 ? '#fff3a8' : i < length * 0.65 ? '#ffb02e' : '#e5482d';
+    pen.fillRect(x - 1, y - 1, size, size);
+  }
+}
+
+function drawShip(at: Point, look: Drawable, tint: Tint, shielded: boolean, name = '') {
   if (look.thrusting) {
     const boosting = look.boosting || (look.boost ?? 0) > 0;
-    if (boosting) ctx.strokeStyle = colors.boost;
-    ctx.beginPath();
-    ctx.moveTo(-size * 0.7, size * 0.35);
-    ctx.lineTo(-size * (1.2 + Math.random() * 0.6) * (boosting ? 1.8 : 1), 0);
-    ctx.lineTo(-size * 0.7, -size * 0.35);
-    ctx.stroke();
+    drawFlame(at, look.angle, 8, (boosting ? 13 : 5) + Math.random() * 4);
   }
-  ctx.restore();
-  if (shielded) {
-    ctx.globalAlpha = 0.5;
-    ctx.strokeStyle = color;
-    ctx.beginPath();
-    ctx.arc(0, 0, size * 1.6, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-  }
-  const bar = size * 2.2;
-  ctx.fillStyle = colors.muted;
-  ctx.globalAlpha = 0.35;
-  ctx.fillRect(-bar / 2, size * 1.9, bar, 3);
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = color;
-  ctx.fillRect(-bar / 2, size * 1.9, (bar * look.hp) / MAX_HP, 3);
-  if (name) {
-    ctx.font = '12px "Geist Mono", monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText(name, 0, -size * 1.9);
-  }
-  ctx.restore();
+  putShip(pen, at.x, at.y, look.angle, tint);
+  if (shielded) putRing(pen, at.x, at.y, 13, tint.light);
+  if (look.hp < MAX_HP) putBar(pen, at.x, at.y + 15, look.hp / MAX_HP);
+  if (name) labels.push({ text: name, x: at.x, y: at.y - 16, size: 19, color: tint.light });
 }
 
-function rocketShape(size: number) {
-  ctx.beginPath();
-  ctx.moveTo(size, 0);
-  ctx.quadraticCurveTo(size * 0.5, -size * 0.4, -size * 0.5, -size * 0.32);
-  ctx.lineTo(-size, -size * 0.7);
-  ctx.lineTo(-size * 0.75, 0);
-  ctx.lineTo(-size, size * 0.7);
-  ctx.lineTo(-size * 0.5, size * 0.32);
-  ctx.quadraticCurveTo(size * 0.5, size * 0.4, size, 0);
-  ctx.closePath();
-}
-
-function drawRocket(at: { x: number; y: number }, angle: number, size: number, color: string) {
-  ctx.save();
-  ctx.translate(at.x, at.y);
-  ctx.rotate(angle);
-  ctx.fillStyle = color;
-  rocketShape(size);
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawCrate(at: { x: number; y: number }, now: number, isRocket: boolean) {
-  const size = Math.max(CRATE_RADIUS * zoom, 10);
-  const color = isRocket ? colors.accent : colors.boost;
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1.5;
-  ctx.setLineDash([4, 4]);
-  ctx.lineDashOffset = now / 80;
-  ctx.beginPath();
-  ctx.arc(at.x, at.y, size * 1.25, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  if (isRocket) return drawRocket(at, -Math.PI / 4, size * 0.7, color);
-  // Two chevrons
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  for (const x of [-0.45, 0.1]) {
-    ctx.moveTo(at.x + size * x, at.y - size * 0.45);
-    ctx.lineTo(at.x + size * (x + 0.4), at.y);
-    ctx.lineTo(at.x + size * x, at.y + size * 0.45);
-  }
-  ctx.stroke();
-}
-
-/** Arrow at the edge of the view that points to an opponent outside it. */
-function drawPointer(at: { x: number; y: number }, color: string) {
-  const margin = 18;
+/** Arrow at the edge of the view that points to something outside it. */
+function drawPointer(at: Point, tint: Tint) {
+  const { width, height } = art;
   if (at.x > 0 && at.x < width && at.y > 0 && at.y < height) return;
+  const margin = 8;
   const dx = at.x - width / 2;
   const dy = at.y - height / 2;
   const fit = Math.min((width / 2 - margin) / Math.abs(dx || 1), (height / 2 - margin) / Math.abs(dy || 1));
-  ctx.save();
-  ctx.translate(width / 2 + dx * fit, height / 2 + dy * fit);
-  ctx.rotate(Math.atan2(dy, dx));
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(9, 0);
-  ctx.lineTo(-6, 7);
-  ctx.lineTo(-6, -7);
-  ctx.fill();
-  ctx.restore();
+  putArrow(pen, width / 2 + dx * fit, height / 2 + dy * fit, Math.atan2(dy, dx), tint);
 }
 
-function draw(now: number) {
-  ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = colors.muted;
-  ctx.globalAlpha = 0.6;
-  for (const star of stars) {
-    const at = toScreen(star.x, star.y);
-    ctx.fillRect(at.x, at.y, star.size, star.size);
+function drawHud() {
+  for (let i = 0; i < MAX_HP; i++) putHeart(pen, art.width - 10 - (MAX_HP - 1 - i) * 10, 10, i < ship.hp);
+  for (let i = 0; i < MAX_ROCKETS; i++) {
+    putSlot(pen, 5 + i * 18, 5, 17);
+    if (i < carried) putRocket(pen, 13.5 + i * 18, 13.5, -Math.PI / 4, OWN);
   }
-  ctx.globalAlpha = 1;
-  if (!playing) return;
+}
 
-  const enemyColor = (hue: number) => `hsl(${hue} 70% ${colors.dark ? 68 : 38}%)`;
-
-  ctx.fillStyle = colors.ink;
-  for (const bullet of bullets) {
-    const at = toScreen(bullet.x, bullet.y);
-    ctx.beginPath();
-    ctx.arc(at.x, at.y, Math.max(3 * zoom, 2), 0, Math.PI * 2);
-    ctx.fill();
+function drawStick() {
+  if (stick.pointer === -1) return;
+  const size = ratio / pixel;
+  const dx = stick.x - stick.startX;
+  const dy = stick.y - stick.startY;
+  const reach = Math.min(1, STICK_RADIUS / (Math.hypot(dx, dy) || 1));
+  putRing(pen, stick.startX * size, stick.startY * size, STICK_RADIUS * size, '#cfd3ff');
+  const x = Math.round((stick.startX + dx * reach) * size);
+  const y = Math.round((stick.startY + dy * reach) * size);
+  const radius = Math.round(18 * size);
+  for (const [r, color] of [[radius, '#14101f'], [radius - 1, OWN.base]] as const) {
+    pen.fillStyle = color;
+    for (let row = -r; row <= r; row++) {
+      const half = Math.round(Math.sqrt(r * r - row * row));
+      pen.fillRect(x - half, y + row, half * 2 + 1, 1);
+    }
   }
+}
+
+function drawWorld(now: number) {
+  crates.forEach((crate, i) => {
+    if (crate.wait > 0) return;
+    const spot = crateSpot(i, crate.round);
+    const at = toScreen(spot.x, spot.y);
+    putCrate(pen, at.x, at.y + Math.round(Math.sin(now / 350 + i) * 1.5), i < ROCKET_CRATES, OWN);
+    if (Math.sin(now / 350 + i) > 0) putRing(pen, at.x, at.y, 14, i < ROCKET_CRATES ? OWN.light : '#ffe15a');
+  });
   for (const spark of sparks) {
     const at = toScreen(spark.x, spark.y);
-    ctx.globalAlpha = Math.max(0, spark.life / 0.7);
-    ctx.fillRect(at.x - 1, at.y - 1, 2.5, 2.5);
+    const size = spark.life > 0.3 ? 2 : 1;
+    pen.fillStyle =
+      spark.life > 0.5 ? '#fff3a8' : spark.life > 0.33 ? '#ffb02e' : spark.life > 0.16 ? '#e5482d' : '#6d6780';
+    pen.fillRect(at.x, at.y, size, size);
   }
-  ctx.globalAlpha = 1;
-
-  crates.forEach((crate, i) => {
-    const spot = crateSpot(i, crate.round);
-    if (crate.wait <= 0) drawCrate(toScreen(spot.x, spot.y), now, i < ROCKET_CRATES);
-  });
+  for (const bullet of bullets) {
+    const at = toScreen(bullet.x, bullet.y);
+    const angle = Math.atan2(bullet.vy, bullet.vx);
+    const colors = bullet.owner === selfId ? ['#fff', '#8be9ff', '#3b8fc0'] : ['#fff', '#ff9d7a', '#d8402f'];
+    for (let i = 4; i >= 0; i--) {
+      pen.fillStyle = colors[Math.ceil(i / 2)];
+      pen.fillRect(Math.round(at.x - Math.cos(angle) * i), Math.round(at.y - Math.sin(angle) * i), 2, 2);
+    }
+  }
   for (const rocket of rockets) {
     const at = toScreen(rocket.x, rocket.y);
     const danger = rocket.target === selfId;
-    const color = danger ? colors.danger : rocket.owner === selfId ? colors.accent : colors.muted;
-    drawRocket(at, rocket.angle, Math.max(ROCKET_RADIUS * zoom, 9), color);
-    if (danger) drawPointer(at, color);
+    const tint = danger ? DANGER : rocket.owner === selfId ? OWN : GRAY;
+    drawFlame(at, rocket.angle, 6, 4 + Math.random() * 3);
+    putRocket(pen, at.x, at.y, rocket.angle, tint);
+    if (danger) drawPointer(at, tint);
   }
 
   if (bot && bot.respawn <= 0) {
     const at = toScreen(bot.x, bot.y);
-    drawShip(at, bot, colors.muted, bot.shield > 0, 'Bot');
-    drawPointer(at, colors.muted);
+    drawShip(at, bot, GRAY, bot.shield > 0, 'Bot');
+    drawPointer(at, GRAY);
   }
   for (const player of players.values()) {
     if (!isHere(player, now) || player.state!.hp <= 0) continue;
     const position = remotePosition(player, now);
     const at = toScreen(position.x, position.y);
-    const color = enemyColor(player.hue);
-    drawShip(at, player.state!, color, player.state!.shielded, player.name + (player.isHost ? ' ★' : ''));
-    drawPointer(at, color);
+    const tint = tintOf(player.hue);
+    drawShip(at, player.state!, tint, player.state!.shielded, player.name + (player.isHost ? ' ★' : ''));
+    drawPointer(at, tint);
   }
+  const middle = toScreen(ship.x, ship.y);
   if (ship.respawn <= 0) {
-    drawShip({ x: width / 2, y: height / 2 }, ship, colors.accent, ship.shield > 0);
-    const size = Math.max(SHIP_RADIUS * zoom, 9);
-    if (ship.boost > 0) {
-      // Shrinks as the boost runs out
-      ctx.strokeStyle = colors.boost;
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.arc(width / 2, height / 2, size * 2.6, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2 * ship.boost) / BOOST_TIME);
-      ctx.stroke();
-    }
-    for (let i = 0; i < carried; i++) {
-      drawRocket({ x: width / 2 + (i - (carried - 1) / 2) * 15, y: height / 2 + size * 1.9 + 14 }, -Math.PI / 2, 6, colors.accent);
-    }
+    drawShip(middle, ship, OWN, ship.shield > 0);
+    // Shrinks as the boost runs out
+    if (ship.boost > 0) putRing(pen, middle.x, middle.y, 18, '#ffb02e', ship.boost / BOOST_TIME);
   } else {
-    ctx.fillStyle = colors.ink;
-    ctx.font = '600 18px "Geist Sans", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('Shot down. Back in a moment', width / 2, height / 2);
+    labels.push({ text: 'Shot down. Back in a moment', ...middle, size: 28, color: '#ff8a8a' });
   }
+}
 
-  if (stick.pointer !== -1) {
-    const dx = stick.x - stick.startX;
-    const dy = stick.y - stick.startY;
-    const reach = Math.min(1, STICK_RADIUS / (Math.hypot(dx, dy) || 1));
-    ctx.strokeStyle = colors.muted;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(stick.startX, stick.startY, STICK_RADIUS, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = colors.accent;
-    ctx.beginPath();
-    ctx.arc(stick.startX + dx * reach, stick.startY + dy * reach, 20, 0, Math.PI * 2);
-    ctx.fill();
+function draw(now: number) {
+  if (!sky) return;
+  camera.x += delta(camera.shipX, ship.x) * scale;
+  camera.y += delta(camera.shipY, ship.y) * scale;
+  camera.shipX = ship.x;
+  camera.shipY = ship.y;
+  labels = [];
+  pen.drawImage(sky, 0, 0);
+  putScenery(pen, art.width, art.height, camera.x, camera.y, now);
+  if (playing) {
+    drawWorld(now);
+    drawHud();
+    drawStick();
+  }
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(art, 0, 0, art.width * pixel, art.height * pixel);
+  // Text is drawn at full size, or names would be unreadable.
+  ctx.textAlign = 'center';
+  ctx.lineJoin = 'round';
+  for (const { text, x, y, size, color } of labels) {
+    ctx.font = `${Math.round(size * ratio)}px ${FONT}`;
+    ctx.lineWidth = 4 * ratio;
+    ctx.strokeStyle = '#14101f';
+    ctx.strokeText(text, x * pixel, y * pixel);
+    ctx.fillStyle = color;
+    ctx.fillText(text, x * pixel, y * pixel);
   }
 }
 
@@ -961,15 +919,7 @@ addEventListener('pageshow', (event) => {
 
 nameInput.value = localStorage.getItem('play-name') ?? '';
 new ResizeObserver(resize).observe(stage);
-new MutationObserver(() => {
-  readColors();
-  if (!playing) draw(performance.now());
-}).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-  readColors();
-  if (!playing) draw(performance.now());
-});
-readColors();
+void document.fonts.load(`16px ${FONT}`);
 resize();
 
 // Host setup, only shown at /play?host

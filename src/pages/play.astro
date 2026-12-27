@@ -61,7 +61,7 @@ import Base from "@/layouts/Base.astro";
     Drag anywhere in the arena to steer. A light push aims, a firm push also thrusts. Hold Fire to shoot.
   </p>
   <p class="help">
-    Fly over the dashed circles to pick things up. Arrows give you a short speed boost. Rockets chase the nearest opponent when you launch them, and you can carry three. A red rocket is after you: dodge it or shoot it down.
+    Fly over the crates to pick things up. Lightning gives you a short speed boost. Rockets chase the nearest opponent when you launch them, and you can carry three. A red rocket is after you: dodge it or shoot it down.
   </p>
   <p class="help">
     Missed me? Write to me on <a href="https://linkedin.com/in/diegodelossantosgausi">LinkedIn</a>.
@@ -98,12 +98,32 @@ import Base from "@/layouts/Base.astro";
     --control: 2.75rem;
   }
 
+  /* The game has its own look, the same in light and dark mode. */
+  #game {
+    --pixel-font: "Jersey 15", var(--font-sans);
+    --foreground: #f4f3ff;
+    --background: #232a5c;
+    --text-muted: #b9c0ee;
+    --border: #14101f;
+    --primary: #ffd84a;
+    --code-bg: #4a5cc0;
+    --edge: 3px;
+    color: var(--foreground);
+    font-family: var(--pixel-font);
+    font-size: 1.25rem;
+  }
+
+  @font-face {
+    font-family: "Jersey 15";
+    src: url("../assets/fonts/Jersey15.woff2") format("woff2");
+    font-display: swap;
+  }
+
   #game {
     display: flex;
     flex-direction: column;
     margin: 1.5rem 0;
-    border: 1px solid var(--border);
-    border-radius: 8px;
+    border: var(--edge) solid var(--border);
     background: var(--background);
     overflow: hidden;
   }
@@ -134,10 +154,50 @@ import Base from "@/layouts/Base.astro";
     touch-action: manipulation;
   }
 
+  /* Raised blocks with a dark edge and cut corners */
+  #game button {
+    font: 1.35rem var(--pixel-font);
+    border: 0;
+    border-radius: 0;
+    margin: var(--edge);
+    min-height: calc(var(--control) - 2 * var(--edge));
+    text-shadow: 2px 2px 0 var(--border);
+    box-shadow:
+      0 calc(-1 * var(--edge)) 0 var(--border),
+      0 var(--edge) 0 var(--border),
+      calc(-1 * var(--edge)) 0 0 var(--border),
+      var(--edge) 0 0 var(--border),
+      inset 0 var(--edge) 0 #ffffff40,
+      inset 0 calc(-1 * var(--edge)) 0 #00000040;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  @media (hover: hover) {
+    #game button:hover {
+      color: var(--primary);
+    }
+  }
+
+  #game button:active,
+  #game #fire.pressed {
+    filter: brightness(1.25);
+  }
+
+  #game input {
+    font-family: var(--pixel-font);
+    font-size: 1.3rem;
+    background: #171c42;
+    border: var(--edge) solid var(--border);
+    border-radius: 0;
+  }
+
   #game button.primary {
-    color: var(--background);
-    background: var(--primary);
-    border-color: var(--primary);
+    background: #2f8f3e;
+  }
+
+  #game input::placeholder {
+    color: #8f98cf;
+    opacity: 1;
   }
 
   #game :is(input, button):focus-visible {
@@ -151,8 +211,8 @@ import Base from "@/layouts/Base.astro";
     gap: 1rem;
     min-height: var(--control);
     padding: 0.25rem 0.75rem;
-    font: 0.8rem var(--font-mono);
-    border-bottom: 1px solid var(--border);
+    font: 1.25rem var(--pixel-font);
+    border-bottom: var(--edge) solid var(--border);
   }
 
   #game #status {
@@ -169,12 +229,9 @@ import Base from "@/layouts/Base.astro";
     position: relative;
     min-height: 0;
     padding: 0.1rem 0.5rem;
-    font: 0.7rem var(--font-mono);
+    font: 1.1rem var(--pixel-font);
     color: #fff;
     background: #1a7f37;
-    border: 0;
-    border-radius: 999px;
-    -webkit-tap-highlight-color: transparent;
   }
 
   /* Easier to tap than it looks. */
@@ -194,12 +251,11 @@ import Base from "@/layouts/Base.astro";
     left: 0;
     z-index: 2;
     padding: 0.3rem 0.6rem;
-    font-size: 0.75rem;
+    font-size: 1.15rem;
     white-space: pre;
     color: var(--foreground);
     background: var(--background);
-    border: 1px solid var(--border);
-    border-radius: 6px;
+    border: var(--edge) solid var(--border);
     visibility: hidden;
     pointer-events: none;
   }
@@ -247,6 +303,7 @@ import Base from "@/layouts/Base.astro";
     inset: 0;
     width: 100%;
     height: 100%;
+    image-rendering: pixelated;
   }
 
   #join {
@@ -259,8 +316,9 @@ import Base from "@/layouts/Base.astro";
     width: min(20rem, calc(100% - 2rem));
     padding: 1.25rem;
     background: var(--background);
-    border: 1px solid var(--border);
-    border-radius: 8px;
+    box-shadow:
+      0 0 0 var(--edge) var(--border),
+      inset 0 0 0 var(--edge) #6a7fd6;
   }
 
   #join .buttons {
@@ -276,8 +334,8 @@ import Base from "@/layouts/Base.astro";
 
   #join p {
     margin: 0.25rem 0 0;
-    font-size: 0.8rem;
-    line-height: 1.45;
+    font-size: 1.15rem;
+    line-height: 1.2;
     color: var(--text-muted);
   }
 
@@ -289,7 +347,6 @@ import Base from "@/layouts/Base.astro";
     width: 5.25rem;
     height: 5.25rem;
     padding: 0;
-    border-radius: 50%;
     opacity: 0.85;
     touch-action: none;
   }
@@ -298,23 +355,15 @@ import Base from "@/layouts/Base.astro";
     position: absolute;
     right: 1.25rem;
     bottom: 1.5rem;
-    border-radius: 999px;
-    color: var(--background);
-    background: var(--primary);
-    border-color: var(--primary);
+    background: #1f8a70;
     opacity: 0.9;
     touch-action: none;
-  }
-
-  #game #fire.pressed {
-    color: var(--background);
-    background: var(--primary);
   }
 
   #game .chat {
     display: flex;
     flex-direction: column;
-    border-top: 1px solid var(--border);
+    border-top: var(--edge) solid var(--border);
   }
 
   #chat-log {
@@ -322,8 +371,8 @@ import Base from "@/layouts/Base.astro";
     margin: 0;
     padding: 0.5rem 0.75rem;
     list-style: none;
-    font-size: 0.9rem;
-    line-height: 1.5;
+    font-size: 1.25rem;
+    line-height: 1.25;
     overflow-y: auto;
     overscroll-behavior: contain;
     overflow-wrap: anywhere;
@@ -339,10 +388,9 @@ import Base from "@/layouts/Base.astro";
 
   #chat-log .badge {
     padding: 0 0.35rem;
-    font: 0.7rem var(--font-mono);
-    color: var(--background);
+    font: 1.1rem var(--pixel-font);
+    color: var(--border);
     background: var(--primary);
-    border-radius: 4px;
   }
 
   #chat-form {
@@ -388,7 +436,7 @@ import Base from "@/layouts/Base.astro";
     }
 
     #game.playing #rocket {
-      bottom: 7.5rem;
+      bottom: 7.9rem;
     }
 
     html.in-arena,
@@ -412,7 +460,7 @@ import Base from "@/layouts/Base.astro";
     #game.playing .chat {
       order: 1;
       border-top: 0;
-      border-bottom: 1px solid var(--border);
+      border-bottom: var(--edge) solid var(--border);
     }
 
     #game.playing #chat-log {
@@ -439,7 +487,7 @@ import Base from "@/layouts/Base.astro";
 
     #game.playing .chat {
       flex-direction: column-reverse;
-      border-right: 1px solid var(--border);
+      border-right: var(--edge) solid var(--border);
       border-bottom: 0;
       min-height: 0;
     }
