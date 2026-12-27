@@ -7,11 +7,11 @@ import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { Dogfight, Held } from '../agent.ts';
+import type { Starfolly, Held } from '../agent.ts';
 import { addressFile } from './home.ts';
 import { checkSteps, describe, parsePress, tellEvents, type Step } from './words.ts';
 
-const { dogfight } = globalThis as unknown as { dogfight: Dogfight };
+const { starfolly } = globalThis as unknown as { starfolly: Starfolly };
 
 /** Whoever stops playing without `leave` shouldn't stay in the arena. */
 const FORGOTTEN_AFTER = 10 * 60_000;
@@ -25,18 +25,18 @@ const NO_SALE = "You can't buy that. You need to be at your ship and have enough
 const NOT_SENT = "Couldn't send that. Chat only works online.";
 const NO_COOP = "That didn't work. Is that player here, and does the answer fit?";
 
-const playing = () => (dogfight.look() as { playing: boolean }).playing;
+const playing = () => (starfolly.look() as { playing: boolean }).playing;
 const waitTime = (value: unknown, fallback: number) => (Number(value) > 0 ? Number(value) : fallback);
 
 /** Steps after the first only run while we live and stay in the same place. */
 async function press(steps: Step[]) {
   const where = () => {
-    const { place, you } = dogfight.look() as { place: string; you: { alive: boolean } };
+    const { place, you } = starfolly.look() as { place: string; you: { alive: boolean } };
     return `${place} ${you.alive}`;
   };
   const start = where();
   for (const { controls, seconds } of steps) {
-    await dogfight.press(controls, seconds);
+    await starfolly.press(controls, seconds);
     if (!playing() || where() !== start) break;
   }
 }
@@ -50,34 +50,34 @@ async function answer(action: string, input: unknown): Promise<object> {
   const text = (key: string) => (typeof data[key] === 'string' ? data[key] : '');
   // Events stay for the next answer if something didn't work.
   const result = (ok = true, error = '') =>
-    ok ? { ok, events: dogfight.news(), view: dogfight.look() } : { ok, error };
+    ok ? { ok, events: starfolly.news(), view: starfolly.look() } : { ok, error };
   switch (action) {
     case 'look':
       return result();
     case 'wait':
-      return { ok: true, ...(await dogfight.wait(waitTime(data.seconds, 20))) };
+      return { ok: true, ...(await starfolly.wait(waitTime(data.seconds, 20))) };
     case 'press':
       await press(checkSteps(input));
       return result();
     case 'hold': {
       // No events, or code that calls this all the time would take them from whoever waits for them.
       const [{ controls, seconds }] = checkSteps({ seconds: 1, ...data });
-      return { ok: true, view: dogfight.hold(controls, seconds) };
+      return { ok: true, view: starfolly.hold(controls, seconds) };
     }
     case 'act':
-      return result(dogfight.act(), NOTHING_TO_DO);
+      return result(starfolly.act(), NOTHING_TO_DO);
     case 'rocket':
-      return result(dogfight.rocket(), NO_ROCKET);
+      return result(starfolly.rocket(), NO_ROCKET);
     case 'buy':
-      return result(dogfight.buy(text('item')), NO_SALE);
+      return result(starfolly.buy(text('item')), NO_SALE);
     case 'say':
-      return result(dogfight.say(text('text')), NOT_SENT);
+      return result(starfolly.say(text('text')), NOT_SENT);
     case 'coop': {
       const wanted = ANSWERS.find((one) => one === (data.answer ?? 'ask'));
-      return result(wanted !== undefined && dogfight.coop(text('name'), wanted), NO_COOP);
+      return result(wanted !== undefined && starfolly.coop(text('name'), wanted), NO_COOP);
     }
     case 'leave':
-      dogfight.leave();
+      starfolly.leave();
       return { ok: true };
     default:
       return { ok: false, error: `There is no "${action}". There are look, wait, press, hold, act, rocket, buy, say, coop and leave.` };
@@ -92,22 +92,22 @@ console.log = (...parts) => {
 };
 
 const report = (before = '', view = true) =>
-  [before, tellEvents(dogfight.news()), notes.splice(0).map((note) => `Your code: ${note}`).join('\n'), view && describe(dogfight.look())]
+  [before, tellEvents(starfolly.news()), notes.splice(0).map((note) => `Your code: ${note}`).join('\n'), view && describe(starfolly.look())]
     .filter(Boolean)
     .join('\n');
 /** Nothing changed after something that didn't work, so no need to look again. */
 const tried = (worked: boolean, yes: string, no: string) => report(worked ? yes : no, worked);
-const waitFor = async (seconds: number) => report(tellEvents((await dogfight.wait(seconds)).events));
+const waitFor = async (seconds: number) => report(tellEvents((await starfolly.wait(seconds)).events));
 
 async function drive([file, seconds]: string[], cwd: string) {
   if (!file) return 'Which file? It needs: export default (view) => ({ … })';
   if (file === 'stop') {
-    dogfight.drive(null);
+    starfolly.drive(null);
     return report('Your code stopped.');
   }
   const code = await import(`${pathToFileURL(resolve(cwd, file)).href}?${Date.now()}`);
   if (typeof code.default !== 'function') return `${file} needs: export default (view) => ({ … })`;
-  dogfight.drive(code.default as (view: object) => Held);
+  starfolly.drive(code.default as (view: object) => Held);
   return waitFor(waitTime(seconds, 3));
 }
 
@@ -115,14 +115,14 @@ async function command({ args: [name, ...rest], cwd }: { args: string[]; cwd: st
   if (name === 'join') {
     if (playing()) return "You're already in the game. Use leave first to start over.";
     const practice = rest.includes('--practice');
-    await dogfight.join(rest.filter((arg) => arg !== '--practice').join(' '), { practice });
+    await starfolly.join(rest.filter((arg) => arg !== '--practice').join(' '), { practice });
     const start = practice ? 'Practice against a bot.' : 'Joined. Finding other players takes up to 20 seconds, so wait a bit.';
     return report(`${start}\nAPI for your own code: ${address}`);
   }
   if (!playing()) return NOT_PLAYING;
   switch (name) {
     case 'look':
-      return rest.includes('--json') ? JSON.stringify(dogfight.look()) : report();
+      return rest.includes('--json') ? JSON.stringify(starfolly.look()) : report();
     case 'press':
       await press(parsePress(rest));
       return report();
@@ -133,20 +133,20 @@ async function command({ args: [name, ...rest], cwd }: { args: string[]; cwd: st
     case 'api':
       return address;
     case 'act':
-      return tried(dogfight.act(), 'Done.', NOTHING_TO_DO);
+      return tried(starfolly.act(), 'Done.', NOTHING_TO_DO);
     case 'rocket':
-      return tried(dogfight.rocket(), 'Launched.', NO_ROCKET);
+      return tried(starfolly.rocket(), 'Launched.', NO_ROCKET);
     case 'buy':
-      return tried(dogfight.buy(rest[0] ?? ''), 'Bought.', NO_SALE);
+      return tried(starfolly.buy(rest[0] ?? ''), 'Bought.', NO_SALE);
     case 'say':
-      return report(dogfight.say(rest.join(' ')) ? 'Sent.' : NOT_SENT, false);
+      return report(starfolly.say(rest.join(' ')) ? 'Sent.' : NOT_SENT, false);
     case 'coop': {
       const wanted = rest.length > 1 ? ANSWERS.find((one) => one === rest.at(-1)) : undefined;
       const player = (wanted ? rest.slice(0, -1) : rest).join(' ');
-      return report(dogfight.coop(player, wanted ?? 'ask') ? 'Done.' : NO_COOP, false);
+      return report(starfolly.coop(player, wanted ?? 'ask') ? 'Done.' : NO_COOP, false);
     }
     case 'leave':
-      dogfight.leave();
+      starfolly.leave();
       return 'You left the game.';
     default:
       return `There is no "${name}". See help.`;
@@ -198,7 +198,7 @@ const server = createServer(async (request, response) => {
 
 /** Gives the goodbye to the other players time to go out. */
 function stop() {
-  if (playing()) dogfight.leave();
+  if (playing()) starfolly.leave();
   server.close();
   rmSync(addressFile, { force: true });
   setTimeout(() => process.exit(), 1500);

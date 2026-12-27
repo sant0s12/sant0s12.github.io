@@ -384,3 +384,13 @@ assert.match(gutterCalloutHtml, /<blockquote data-md=">">/);
 console.log('✓ native markdown callouts: ok');
 
 console.log('── ALL TESTS PASSED! ──');
+
+// Links on the staging site stay there
+{
+  const { withBase } = await import('../src/plugins/base-links.ts');
+  const html = '<a class="x" href="/now">a</a><a href="/staging/play">b</a><a href="//x.y">c</a><a href="#z">d</a><img src="/a.png" srcset="/a.png 1x, /b.png 2x"><a href="/">e</a>';
+  let result = html;
+  for (let i = 0; i < 3; i++) result = withBase(result, '/staging');
+  assert.equal(result, '<a class="x" href="/staging/now">a</a><a href="/staging/play">b</a><a href="//x.y">c</a><a href="#z">d</a><img src="/staging/a.png" srcset="/staging/a.png 1x, /staging/b.png 2x"><a href="/staging/">e</a>');
+  assert.equal(withBase(html, '/'), html);
+}

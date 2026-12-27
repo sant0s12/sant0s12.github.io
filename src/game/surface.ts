@@ -8,8 +8,8 @@ import {
 } from './ground-art';
 import type { Connection } from './net';
 import {
-  BLAST_RADIUS, BOMB, FUEL, GUARDIAN, HUNTER, LENGTH, MOBS, ORE, PILOT_HP, PLAIN, PLANETS, SPIT, STRONG, TILE,
-  blastBlocks, breakBlock, buildWorld, canSee, crack, deltaX, findDen, inLava, isBlocked, makeMob, makePilot, makeZap,
+  BLAST_RADIUS, BOMB, FUEL, GUARDIAN, HUNTER, LAVA, LENGTH, MOBS, ORE, PILOT_HP, PLAIN, PLANETS, SPIT, STRONG, TILE,
+  blastBlocks, blockAt, breakBlock, buildWorld, canSee, crack, deltaX, findDen, inLava, isBlocked, makeMob, makePilot, makeZap,
   moveBody, stepMob, stepPilot, stepZap, wrapX, zapHits,
   type Body, type Mob, type Pilot, type RemoteMob, type RemotePilot, type RemoteZap, type World, type Zap,
 } from './planets';
@@ -37,8 +37,10 @@ type Host = {
   others(): Map<string, Other>;
   practising(): boolean;
   say(text: string): void;
-  /** Says it only the first time */
-  hint(key: string, text: string): void;
+  /** Explains something new, next to it. Agents only read what isn't in their guide. */
+  tip(id: string, text: string, at: { x: number; y: number } | null, forAgents?: boolean): void;
+  /** The player did it already. */
+  learn(id: string): void;
   label(text: string, x: number, y: number, size: number, color: string): void;
   addRocket(): boolean;
   botDied(): void;
@@ -328,13 +330,6 @@ export class Surface {
       if (this.#progress >= 1) {
         this.phase = 'foot';
         this.#burst(this.shipX, this.#shipY - 2, 18, ['#b8b0c4', '#8d87a3']);
-        this.#host.hint(
-          'foot',
-          touch()
-            ? 'Push the joystick sideways to walk and up to fly. Fire shoots where you push, or at the closest enemy. Shots also dig.'
-            : 'Arrows to walk, up to fly, Space or the mouse to shoot. Shots also dig. Hold the down arrow and shoot to dig down.',
-        );
-        this.#host.hint('relic', 'The golden arrow points to a relic. Something guards it.');
       }
     } else if (this.phase === 'up') {
       this.#progress += dt / 1.2;
@@ -442,7 +437,7 @@ export class Surface {
     const { relic } = world;
     if (!this.relics.has(this.planet) && near(relic, 13)) {
       if (this.#mobs.some((mob) => mob.type === GUARDIAN)) {
-        this.#host.hint(`locked${this.planet}`, `The ${PLANETS[this.planet].relic} won't move while its Guardian lives.`);
+        this.#host.tip('locked', `The ${PLANETS[this.planet].relic} won't move while its Guardian lives.`, this.#spot(relic.x, relic.y - 12), true);
       } else {
         this.#takeRelic(`You found the ${PLANETS[this.planet].relic}!`);
         this.#host.foundRelic(this.planet);
@@ -455,7 +450,6 @@ export class Surface {
       this.#host.say(`You got your ${satchel.amount} crystals back.`);
     }
     if (!this.atShip) return;
-    this.#host.hint('workshop', 'Back at your ship you heal, and you can spend crystals in the workshop.');
     this.#healIn -= dt;
     if (this.#healIn > 0 || pilot.hp >= PILOT_HP) return;
     this.#healIn = 1.2;
@@ -491,7 +485,6 @@ export class Surface {
       // Not in lava, where nobody could get it back
       const safe = by === 'lava' ? { x: this.shipX, y: this.#shipY } : pilot;
       this.#satchel = { planet: this.planet, x: safe.x, y: safe.y, amount: lost };
-      this.#host.hint('satchel', 'You dropped half of your crystals where you fell. Go and get them.');
     }
     this.#host.died(by);
   }
@@ -572,7 +565,6 @@ export class Surface {
       if (den) {
         this.#botIn = 16;
         this.#mobs.push(makeMob(this.#newId(), HUNTER, den.x, den.y));
-        this.#host.hint('bot', 'The bot followed you down here.');
       }
     }
     this.#nextMob -= dt;
@@ -773,6 +765,46 @@ export class Surface {
     return Math.round(y - this.#top);
   }
 
+  #spot = (x: number, y: number) => ({ x: this.#sx(x), y: this.#sy(y) });
+
+  /** What to explain here, most important first */
+  #teach(width: number, height: number) {
+    const { pilot, planet } = this;
+    const world = this.#world;
+    const { tip, learn } = this.#host;
+    if (this.phase !== 'foot' || pilot.respawn > 0) return;
+    const inView = ({ x, y }: { x: number; y: number }) => x > 8 && x < width - 8 && y > 44 && y < height - 8;
+    const see = (id: string, text: string, x: number, y: number, forAgents = false) => {
+      const at = this.#spot(x, y);
+      if (inView(at)) tip(id, text, at, forAgents);
+    };
+    const own = this.#spot(pilot.x, pilot.y - 7);
+    if (Math.abs(pilot.vx) > 60) learn('walk');
+    if (pilot.jetting) learn('jet');
+    if (pilot.cooldown > 0) learn('dig');
+    for (const mob of this.#mobs) {
+      if (mob.type === GUARDIAN) see('guardian', 'The Guardian. It has many hearts, but keeps its wounds.', mob.x, mob.y - 13);
+      else if (mob.type !== HUNTER) see('creature', 'Creatures bite. Shoot them for crystals.', mob.x, mob.y - 6);
+    }
+    tip('walk', touch() ? 'Push sideways to walk' : '← → to walk', own);
+    tip('jet', touch() ? 'Push up to jump, and hold to fly' : '↑ to jump, and hold to fly', own);
+    tip('dig', touch() ? 'Hold Fire to shoot. It also digs where you push.' : 'Space or the mouse to shoot. It also digs, with ↓ straight down.', own);
+    if (this.#satchel?.planet === planet) see('satchel', 'You dropped these crystals when you died. Get them back!', this.#satchel.x, this.#satchel.y - 4);
+    if (this.atShip && this.crystals >= 3) tip('workshop', 'Spend your crystals in the workshop here', this.#spot(this.shipX, this.#shipY - 14));
+    if (pilot.hp < PILOT_HP) see('heal', 'You heal at your ship', this.shipX, this.#shipY - 14);
+    world.chests.forEach((chest, i) => {
+      if (!this.#opened.has(`${planet}:${i}`)) see('chest', 'A chest! Walk to it.', chest.x, chest.y - 6);
+    });
+    const [column, row] = [Math.floor(pilot.x / TILE), Math.floor(pilot.y / TILE)];
+    for (let i = 0; i < 13 * 9; i++) {
+      const [x, y] = [column + (i % 13) - 6, row + Math.floor(i / 13) - 4];
+      const block = blockAt(world, x, y);
+      if (block === ORE) see('ore', 'Shoot this rock for crystals', x * TILE + 4, y * TILE + 4);
+      if (block === LAVA) see('lava', "Lava. Don't touch it!", x * TILE + 4, y * TILE + 4);
+    }
+    if (!this.relics.has(planet)) tip('relic', 'The golden arrow leads to a relic, deep down. Find all four!', own);
+  }
+
   draw(pen: CanvasRenderingContext2D, width: number, height: number, now: number) {
     const world = this.#world;
     const { planet, pilot } = this;
@@ -866,6 +898,7 @@ export class Surface {
     putLight(pen, world, left, top, width, height, lamps);
     this.#drawBars(pen);
     this.#drawGuides(pen, width, height, guides);
+    this.#teach(width, height);
     if (this.#flash > 0) {
       pen.globalAlpha = Math.min(1, this.#flash * 1.6);
       pen.fillStyle = '#fff';

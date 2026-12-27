@@ -1,4 +1,4 @@
-/** `window.dogfight`: lets agents play with the same controls as people. See agent-guide.md. */
+/** `window.starfolly`: lets agents play with the same controls as people. See agent-guide.md. */
 import guide from './agent-guide.md?raw';
 
 export type CoopState = 'none' | 'asked' | 'wants' | 'team';
@@ -70,7 +70,7 @@ export function exposeToAgents(host: Host) {
   /** Everything since the last time, oldest first */
   const news = () => events.splice(0).map(({ from, text }): GameEvent => (from === undefined ? { text } : { from, text }));
   const needGame = () => {
-    if (!host.playing()) throw new Error("You're not in the game. Call dogfight.join(name) first.");
+    if (!host.playing()) throw new Error("You're not in the game. Call starfolly.join(name) first.");
   };
 
   const api = {
@@ -127,7 +127,7 @@ export function exposeToAgents(host: Host) {
     },
     leave: () => host.leave(),
   };
-  Object.assign(globalThis, { dogfight: api });
+  Object.assign(globalThis, { starfolly: api });
 
   return {
     api,
@@ -179,4 +179,4 @@ export function exposeToAgents(host: Host) {
   };
 }
 
-export type Dogfight = ReturnType<typeof exposeToAgents>['api'];
+export type Starfolly = ReturnType<typeof exposeToAgents>['api'];

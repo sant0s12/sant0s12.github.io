@@ -139,7 +139,7 @@ export function inOrder<T>(deliver: (item: T) => void, wait = GAP_WAIT) {
 
 async function deriveSide(shared: CryptoKey, salt: Bytes, receiver: string) {
   const bits = await crypto.subtle.deriveBits(
-    { name: 'HKDF', hash: 'SHA-256', salt, info: encoder.encode(`dogfight tunnel to ${receiver}`) },
+    { name: 'HKDF', hash: 'SHA-256', salt, info: encoder.encode(`starfolly tunnel to ${receiver}`) },
     shared,
     384,
   );

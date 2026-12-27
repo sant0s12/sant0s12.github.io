@@ -2,6 +2,7 @@ import { diagnostics } from './relays';
 import { alertOwner, connect, relayStates, getHostKey, setHostKey, type Connection } from './net';
 import { checkNetwork } from './punch';
 import { COLUMNS, MOBS, PLANETS, TILE, blockAt, deltaX, wrapX, type RemotePilot } from './planets';
+import { Coach } from './coach';
 import { degrees, exposeToAgents, type CoopAnswer, type CoopState } from './agent';
 import { SHOP, Surface, type FootInput, type Other, type Upgrade } from './surface';
 import {
@@ -403,7 +404,6 @@ async function start(online: boolean, name = nameInput.value) {
     for (const flying of [...bullets, ...rockets]) if (flying.owner === 'me') flying.owner = selfId;
     if (!opened.selfIsHost) {
       alertOwner(agent.active);
-      if (!agent.active) addLine("I just got a ping that you're here. If I don't show up, write to me on LinkedIn.");
     }
     void reportNetwork(active);
   } catch (error) {
@@ -656,6 +656,7 @@ function shipAt(id: string, now: number): { x: number; y: number } | null {
 
 function launchRocket() {
   if (!playing || carried === 0 || ship.respawn > 0) return false;
+  coach.learn(surface.active ? 'bomb' : 'launch');
   if (surface.active) {
     if (!surface.bomb()) return false;
     carried -= 1;
@@ -697,16 +698,6 @@ function damageShip(amount: number, owner: string, how: string, from: Flying) {
   hurt(ship, amount, from);
   if (ship.hp > 0) {
     agent.hit(nameOf(owner), ship.hp);
-    const { engine, wing } = damageOf(ship.hp);
-    const part = engine ? 'engine' : wing ? 'wing' : null;
-    if (!part || hintsShown.has(part)) return;
-    hintsShown.add(part);
-    const side = ship.weakSide > 0 ? 'right' : 'left';
-    addLine(
-      part === 'engine'
-        ? `Your ${side} engine is dead, so the ship pulls to the ${side}. Heart crates repair it.`
-        : `You lost your ${side} wing, so you turn slower. Heart crates repair it.`,
-    );
     return;
   }
   ship.hp = 0;
@@ -747,6 +738,8 @@ function landedPlayers() {
   return found;
 }
 
+const coach = new Coach();
+
 const surface = new Surface({
   selfId: () => selfId,
   tint: () => OWN,
@@ -755,12 +748,8 @@ const surface = new Surface({
   others: landedPlayers,
   practising: () => practising,
   say: (text) => addLine(text),
-  hint(key, text) {
-    // Agents know this from their guide.
-    if (hintsShown.has(key) || (agent.active && (key === 'foot' || key === 'relic'))) return;
-    hintsShown.add(key);
-    addLine(text);
-  },
+  tip,
+  learn: (id) => coach.learn(id),
   label: (text, x, y, size, color) => void labels.push({ text, x, y, size, color }),
   isAlly,
   foundRelic(planet) {
@@ -807,13 +796,14 @@ function act() {
   bullets = [];
   sparks = [];
   bot = null;
-  hintsShown.add('land');
+  coach.learn('land');
   surface.land(planet);
   return true;
 }
 
 function toggleShop() {
   if (shopPanel.hidden && !surface.atShip) return;
+  coach.learn('workshop');
   shopPanel.hidden = !shopPanel.hidden;
   updateShop();
 }
@@ -846,8 +836,57 @@ const agent = exposeToAgents({
   },
 });
 
-const howTo = (tap: string, key: string, command: string) =>
-  agent.active ? command : matchMedia('(pointer: coarse)').matches ? tap : key;
+const howTo = (tap: string, key: string) => (matchMedia('(pointer: coarse)').matches ? tap : key);
+
+/** Agents read a guide instead, and only hear what isn't in there. */
+function tip(id: string, text: string, at: Point | null = null, forAgents = false) {
+  if (!agent.active) coach.offer(id, text, at);
+  else if (forAgents && !hintsShown.has(id)) {
+    hintsShown.add(id);
+    addLine(text);
+  }
+}
+
+/** What to explain in space, most important first */
+function teachSpace(now: number) {
+  if (agent.active || ship.respawn > 0) return;
+  const { width, height } = art;
+  const own = toScreen(ship.x, ship.y);
+  const inView = ({ x, y }: Point) => x > 8 && x < width - 8 && y > 40 && y < height - 8;
+  if (Math.hypot(ship.vx, ship.vy) > 120) coach.learn('steer');
+  if (ship.cooldown > 0) coach.learn('shoot');
+  for (const rocket of rockets) {
+    const at = toScreen(rocket.x, rocket.y);
+    if (rocket.target === selfId && inView(at)) coach.offer('danger', 'This rocket is after you! Shoot it or dodge.', at, true);
+  }
+  coach.offer('steer', howTo('Drag anywhere to steer. Push further to fly.', '← → to turn, ↑ to fly'), own);
+  if (!coach.knows('steer')) return;
+  coach.offer('shoot', howTo('Hold Fire to shoot', 'Space to shoot'), own);
+  if (!coach.knows('shoot')) return;
+  const { wing, engine } = damageOf(ship.hp);
+  const side = ship.weakSide > 0 ? 'right' : 'left';
+  if (engine) coach.offer('engine', `Your ${side} engine is dead and pulls you to the ${side}. Find a heart crate.`, own);
+  else if (wing) coach.offer('wing', `You lost your ${side} wing and turn slower. Heart crates repair it.`, own);
+  if (carried > 0) coach.offer('launch', howTo('Tap Rocket. It follows the closest ship.', 'E launches your rocket. It follows the closest ship.'), own);
+  const planet = planetBelow();
+  if (planet >= 0) coach.offer('land', howTo(`Tap Land to explore ${PLANETS[planet].name}`, `F to land and explore ${PLANETS[planet].name}`), toScreen(PLANETS[planet].x, PLANETS[planet].y));
+  crates.forEach((crate, i) => {
+    const spot = crateSpot(i, crate.round);
+    const at = toScreen(spot.x, spot.y);
+    if (crate.wait > 0 || !inView(at)) return;
+    const what = { rocket: 'A rocket! Fly over it.', boost: 'Fly over it for a short boost.', health: 'Repairs two hearts. Fly over it.' }[pickupOf(i)];
+    coach.offer(pickupOf(i), what, at);
+  });
+  for (const player of players.values()) {
+    if (!isHere(player, now) || player.state!.hp <= 0) continue;
+    const at = toScreen(player.state!.x, player.state!.y);
+    if (inView(at)) coach.offer('player', `${player.name} is here. Fight, chat, or ask for co-op.`, at);
+  }
+  PLANETS.forEach(({ x, y }) => {
+    const at = toScreen(x, y);
+    if (inView(at)) coach.offer('planet', 'You can land on planets. Fly there!', at);
+  });
+}
 
 function updateButtons() {
   const set = (button: HTMLElement, text: string) => {
@@ -861,10 +900,6 @@ function updateButtons() {
   updateShop();
   const weapon = surface.active ? 'Bomb' : 'Rocket';
   set(rocketButton, carried === 0 ? '' : carried > 1 ? `${weapon} ×${carried}` : weapon);
-  if (below >= 0 && !hintsShown.has('land')) {
-    hintsShown.add('land');
-    addLine(`You can land here. ${howTo('Tap Land', 'Press F', 'Use act')} to explore ${PLANETS[below].name} on foot.`);
-  }
 }
 
 function updateCrates(dt: number) {
@@ -885,15 +920,7 @@ function updateCrates(dt: number) {
     crate.round += 1;
     crate.wait = CRATE_DELAY;
     connection?.sendCrates(crates.map(({ round }) => round));
-    if (hintsShown.has(pickup)) return;
-    hintsShown.add(pickup);
-    addLine(
-      {
-        rocket: `You picked up a rocket. ${howTo('Tap Rocket', 'Press E', 'Use rocket')} to launch it.`,
-        boost: 'Boost! You fly much faster for a few seconds.',
-        health: `Repaired! You got up to ${HEAL} hearts back.`,
-      }[pickup],
-    );
+    coach.learn(pickup);
   });
 }
 
@@ -1176,6 +1203,7 @@ let pixel = 2; // device pixels per pixel of the art
 let scale = 1; // pixels of the art per world unit
 /** The view in art pixels. Doesn't wrap, so the scenery doesn't jump at the edge of the world. */
 const camera = { x: 0, y: 0, shipX: ship.x, shipY: ship.y };
+let lastDraw = 0;
 let labels: { text: string; x: number; y: number; size: number; color: string }[] = [];
 
 function hueOf(id: string) {
@@ -1298,7 +1326,7 @@ function drawPlanets(now: number) {
     labels.push({ text: planet.name + count, x: at.x, y, size: 21, color: '#cfd3ff' });
   });
   // Shows the way until the player has been on a planet.
-  if (visible || hintsShown.has('land') || ship.respawn > 0) return;
+  if (visible || coach.knows('land') || ship.respawn > 0) return;
   drawPointer(toScreen(PLANETS[nearest.i].x, PLANETS[nearest.i].y), PALE);
 }
 
@@ -1384,6 +1412,7 @@ function draw(now: number) {
     pen.drawImage(sky, 0, 0);
     putScenery(pen, art.width, art.height, camera.x, camera.y, now);
     if (playing) drawWorld(now);
+    if (playing) teachSpace(now);
   }
   if (playing) {
     drawHud();
@@ -1402,6 +1431,8 @@ function draw(now: number) {
     ctx.fillStyle = color;
     ctx.fillText(text, x * pixel, y * pixel);
   }
+  if (playing) coach.draw(ctx, Math.min(0.1, (now - lastDraw) / 1000), pixel, ratio, FONT);
+  lastDraw = now;
 }
 
 // ── Agents ──────────────────────────────────────────────────────────────────

@@ -20,6 +20,7 @@ import { sourceGutter } from './src/plugins/satteri-gutter.ts';
 import { math } from './src/plugins/satteri-math.ts';
 import { noteFileLinks } from './src/plugins/satteri-note-links.ts';
 import { callout } from './src/plugins/satteri-callout.ts';
+import { baseLinks } from './src/plugins/base-links.ts';
 
 // astro:env isn't available yet at config-load time, so read .env directly.
 try {
@@ -37,6 +38,7 @@ export default defineConfig({
     contentIntellisense: true,
   },
   integrations: [
+    baseLinks(process.env.BASE_PATH || '/'),
     mdx(),
     sitemap({
       filter: (page) => !/\/(posts|search|browse)(\/|$)/.test(new URL(page).pathname),

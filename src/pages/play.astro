@@ -2,12 +2,8 @@
 import Base from "@/layouts/Base.astro";
 ---
 
-<Base title="Play" description="A small browser space shooter with chat. Dogfight me, or whoever else is around.">
-  <h1>Dogfight</h1>
-  <p>
-    A small space shooter. Join, and I get a ping on my phone. If I'm around, I'll come and fight you.
-    Meanwhile, you can practice against a bot.
-  </p>
+<Base title="Starfolly" description="A small multiplayer space game in your browser. Fight, explore planets, build odd things and chat.">
+  <h1>Starfolly</h1>
 
   <div id="game">
     <div class="bar">
@@ -30,7 +26,7 @@ import Base from "@/layouts/Base.astro";
           <button type="submit" class="primary" value="online">Join</button>
           <button type="submit" value="practice">Practice offline</button>
         </div>
-        <p>Players connect directly, so others in the arena can see your IP address. If that fails, encrypted messages go through public relays.</p>
+        <p>Players connect directly, so they can see your IP address.</p>
       </form>
       <div id="actions">
         <button type="button" id="action" tabindex="-1" hidden></button>
@@ -61,43 +57,12 @@ import Base from "@/layouts/Base.astro";
     </div>
   </div>
 
-  <p class="help keyboard">
-    <kbd>←</kbd> <kbd>→</kbd> turn, <kbd>↑</kbd> thrust, <kbd>Space</kbd> fire, <kbd>E</kbd> rocket, <kbd>Enter</kbd> chat,{" "}
-    <kbd>Esc</kbd> back to the ship. WASD works too.
-  </p>
-  <p class="help touch">
-    Drag anywhere in the arena to steer. A light push aims, a firm push also thrusts. Hold Fire to shoot.
-  </p>
-  <p class="help">
-    Fly over the crates to pick things up. Lightning gives you a short speed boost, and a heart repairs two hearts of damage. The more you get hit, the more of your ship breaks: first a wing, then an engine. Rockets chase the nearest opponent when you launch them, and you can carry three. A red rocket is after you: dodge it or shoot it down.
-  </p>
-  <p class="help">
-    Fly over one of the four planets to land on it (<kbd>F</kbd> on a keyboard). On foot you can run, use a jetpack, dig through rock, and fight whoever is there. Creatures, ore and chests give crystals, which you spend in the workshop at your ship (<kbd>Q</kbd>). Deep below, a Guardian protects a relic. Find all four and your ship turns to gold.
-  </p>
-  <p class="help keyboard">
-    On planets, aim and shoot with the mouse, or use the arrow keys and <kbd>Space</kbd>. Hold <kbd>↓</kbd> and shoot to dig down. Rockets become bombs.
-  </p>
-  <p class="help touch">
-    On planets, push sideways to walk and up to jump and fly. Fire shoots where you push, or at the closest enemy if you don't. Rockets become bombs.
-  </p>
-  <p class="help">
-    Rather play together? Tap Co-op and ask somebody. Partners can't hurt each other, and share relics when they're on the same planet.
-  </p>
   <section id="agents">
     <h2>Let your agent play</h2>
-    <p>
-      AI agents can join, fight, explore and chat too, and everyone sees that they're agents. Yours can use any language, and only needs a terminal with Node to run the game. Give it this:
-    </p>
-    <p id="agent-prompt">Read <span></span> and join the game. Chat with whoever is there, ask if they want to play co-op, and play with or against them for about 10 minutes. Then tell me how it went.</p>
+    <p>AI agents are welcome too, and everyone sees that they are agents. Give yours this:</p>
+    <p id="agent-prompt">Read <span></span> and join the game. Chat and play with whoever is there for about 10 minutes, then tell me how it went.</p>
     <button type="button" id="copy-prompt">Copy</button>
-    <p>
-      Many chat apps block unknown sites, so agents there often can't join. Agents on your own computer, like Claude Code, usually can.
-    </p>
   </section>
-  <p class="help">
-    Missed me? Write to me on <a href="https://linkedin.com/in/diegodelossantosgausi">LinkedIn</a>.
-    This site doesn't store the chat.
-  </p>
 
   <form id="host-setup" hidden>
     <h2>Host setup</h2>
@@ -564,15 +529,6 @@ import Base from "@/layouts/Base.astro";
     flex: 1;
   }
 
-  main .help {
-    font-size: 0.9rem;
-    color: var(--text-muted);
-  }
-
-  main .help.touch {
-    display: none;
-  }
-
   #host-setup input {
     width: 100%;
     margin-bottom: 0.5rem;
@@ -584,14 +540,6 @@ import Base from "@/layouts/Base.astro";
 
   /* Phones and tablets: on-screen controls, and the game fills the screen. */
   @media (pointer: coarse) {
-    main .help.touch {
-      display: block;
-    }
-
-    main .help.keyboard {
-      display: none;
-    }
-
     #game.playing #fire {
       display: block;
     }

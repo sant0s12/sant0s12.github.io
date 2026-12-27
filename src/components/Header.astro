@@ -3,7 +3,7 @@ import { getConfig } from "@/utils/config";
 import ThemeToggle from "@/components/ThemeToggle.astro";
 
 const siteConfig = await getConfig();
-const pathname = Astro.url.pathname;
+const pathname = Astro.url.pathname.replace(import.meta.env.BASE_URL.replace(/\/$/, ''), '') || '/';
 
 const searchAllowed = siteConfig.search?.enabled !== false && siteConfig.features?.search !== false;
 const themeEnabled = siteConfig.theme?.enabled !== false;
