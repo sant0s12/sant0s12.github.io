@@ -288,6 +288,15 @@ export function parseRocketEnd(data: unknown): { owner: string; id: number; shot
 }
 
 /** One line of text without control or direction-changing characters. */
+export const COOP = ['ask', 'accept', 'decline', 'end'] as const;
+/** Co-op messages: an answer, or the number of a relic that a partner found */
+export type CoopMessage = (typeof COOP)[number] | number;
+
+export function parseCoop(data: unknown, relics: number): CoopMessage | null {
+  if (typeof data === 'number') return Number.isInteger(data) && data >= 0 && data < relics ? data : null;
+  return COOP.find((answer) => answer === data) ?? null;
+}
+
 export function cleanText(data: unknown, maxLength: number): string {
   if (typeof data !== 'string') return '';
   const text = data

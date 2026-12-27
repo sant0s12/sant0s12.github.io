@@ -13,6 +13,7 @@ import {
   makeBullet,
   makeRocket,
   packState,
+  parseCoop,
   parseCrates,
   parseLaunch,
   parseRocketEnd,
@@ -156,6 +157,10 @@ for (const bad of [null, [1, 5, 6, 0], [1, NaN, 6, 0, 'b'], [1, 5, 6, 0, 7], [1,
 assert.equal(parseCrates(Array(CRATES).fill(1.5)), null);
 assert.equal(parseCrates([1]), null);
 assert.equal(parseRocketEnd(['a', 1, 'yes']), null);
+
+assert.equal(parseCoop('ask', 4), 'ask');
+assert.equal(parseCoop(3, 4), 3);
+for (const bad of ['hug', 4, -1, 1.5, null, ['ask']]) assert.equal(parseCoop(bad, 4), null);
 
 // Tunnel bundles survive a round trip, and come out once and in order.
 const bundle = unpackBundle(packBundle(7, 1, 5, [new Uint8Array([1, 2]), new Uint8Array()]))!;

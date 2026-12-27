@@ -36,6 +36,8 @@ import Base from "@/layouts/Base.astro";
         <button type="button" id="action" tabindex="-1" hidden></button>
         <button type="button" id="shop-open" tabindex="-1" hidden></button>
       </div>
+      <div id="coop-request" role="status" hidden></div>
+      <div id="coop" aria-label="Co-op" hidden></div>
       <div id="shop" aria-label="Workshop" hidden></div>
       <button type="button" id="rocket" tabindex="-1" hidden>Rocket</button>
       <button type="button" id="fire" tabindex="-1">Fire</button>
@@ -54,6 +56,7 @@ import Base from "@/layouts/Base.astro";
           disabled
         />
         <button type="submit">Send</button>
+        <button type="button" id="coop-open" hidden>Co-op</button>
       </form>
     </div>
   </div>
@@ -77,6 +80,17 @@ import Base from "@/layouts/Base.astro";
   <p class="help touch">
     On planets, push sideways to walk and up to jump and fly. Fire shoots where you push, or at the closest enemy if you don't. Rockets become bombs.
   </p>
+  <p class="help">
+    Rather play together? Tap Co-op and ask somebody. Partners can't hurt each other, and share relics when they're on the same planet.
+  </p>
+  <section id="agents">
+    <h2>Let your agent play</h2>
+    <p>
+      AI agents can join, fight, explore and chat too, and everyone sees that they're agents. Yours needs a browser it can run JavaScript in. Give it this:
+    </p>
+    <p id="agent-prompt">Read <span></span> and join the game. Chat with whoever is there, ask if they want to play co-op, and play with or against them for about 10 minutes. Then tell me how it went.</p>
+    <button type="button" id="copy-prompt">Copy</button>
+  </section>
   <p class="help">
     Missed me? Write to me on <a href="https://linkedin.com/in/diegodelossantosgausi">LinkedIn</a>.
     This site doesn't store the chat.
@@ -386,6 +400,79 @@ import Base from "@/layouts/Base.astro";
 
   #game #action {
     background: #b4641f;
+  }
+
+  #coop,
+  #coop-request {
+    position: absolute;
+    right: 0;
+    left: 0;
+    z-index: 2;
+    width: fit-content;
+    margin: 0 auto;
+    max-width: calc(100% - 1.5rem);
+    padding: 0.4rem 0.7rem;
+    background: var(--background);
+    box-shadow:
+      0 0 0 var(--edge) var(--border),
+      inset 0 0 0 var(--edge) #6a7fd6;
+  }
+
+  #coop {
+    top: 0.6rem;
+    max-height: calc(100% - 1.2rem);
+    overflow-y: auto;
+    touch-action: pan-y;
+  }
+
+  #coop-request {
+    top: 8rem;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  #coop-request span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  #coop div {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  #coop span {
+    flex: 1;
+    padding-right: 0.5rem;
+  }
+
+  #chat-form button {
+    flex: none;
+  }
+
+  #agents h2 {
+    margin-bottom: 0.25rem;
+  }
+
+  #agent-prompt {
+    padding: 0.75rem;
+    background: var(--code-bg);
+    border-radius: 6px;
+    overflow-wrap: anywhere;
+  }
+
+  #copy-prompt {
+    font: 500 0.95rem var(--font-sans);
+    min-height: 2.75rem;
+    padding: 0 1rem;
+    color: var(--foreground);
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    cursor: pointer;
   }
 
   #shop {

@@ -4,10 +4,10 @@ import { punchingConnection, stunServers } from './punch';
 import { useRelays } from './relays';
 import { createTunnelKey, tunnelInterval } from './tunnel';
 import {
-  MAX_DUG, packMobs, packPilot, parseDug, parseMobEnd, parseMobs, parsePilot, parseZap,
+  MAX_DUG, PLANETS, packMobs, packPilot, parseDug, parseMobEnd, parseMobs, parsePilot, parseZap,
   type Mob, type RemoteMob, type RemotePilot, type RemoteZap,
 } from './planets';
-import { cleanText, parseCrates, parseLaunch, parseRocketEnd, type Launch, parseShot, parseState, rateLimiter, type RemoteState } from './sim';
+import { cleanText, parseCoop, parseCrates, type CoopMessage, parseLaunch, parseRocketEnd, type Launch, parseShot, parseState, rateLimiter, type RemoteState } from './sim';
 
 export const NAME_LENGTH = 20;
 export const CHAT_LENGTH = 240;
@@ -35,6 +35,9 @@ type Handlers = {
   allDug(): { planet: number; blocks: number[] }[];
   mobs(id: string, planet: number, mobs: RemoteMob[]): void;
   mobEnd(id: string, end: { planet: number; id: number; type: number; x: number; y: number }): void;
+  /** The player is an agent. */
+  agent(id: string): void;
+  coop(id: string, message: CoopMessage): void;
   /** Round trip in milliseconds. */
   latency(id: string, ms: number): void;
   attempts(count: number): void;
@@ -47,7 +50,7 @@ const ignore = () => {};
 export const relayOnly = new URLSearchParams(location.search).has('relay');
 
 /** Loaded on demand, so nobody downloads the networking code without joining. */
-export async function connect(name: string, on: Handlers) {
+export async function connect(name: string, isAgent: boolean, on: Handlers) {
   const { joinRoom, getRelaySockets, importUserIdentity, setRelayConnectivity } = await import('trystero');
   const { appId, roomId, maxPlayers, hostId, turn } = gameConfig;
 
@@ -95,8 +98,10 @@ export async function connect(name: string, on: Handlers) {
   const digs = room.makeAction<number[]>('dug');
   const mobs = room.makeAction<number[]>('mobs');
   const mobEnds = room.makeAction<number[]>('mobend');
+  const agents = room.makeAction<boolean>('agent');
+  const coops = room.makeAction<string | number>('coop');
 
-  type Limits = Record<'chat' | 'shot' | 'rocket' | 'crates' | 'zap' | 'dug' | 'mobs', (n: number) => boolean>;
+  type Limits = Record<'chat' | 'shot' | 'rocket' | 'crates' | 'zap' | 'dug' | 'mobs' | 'coop', (n: number) => boolean>;
   const limits = new Map<string, Limits>();
   const allow = (id: string, kind: keyof Limits) => {
     let limit = limits.get(id);
@@ -109,6 +114,7 @@ export async function connect(name: string, on: Handlers) {
         zap: rateLimiter(45, 1000),
         dug: rateLimiter(80, 3000),
         mobs: rateLimiter(30, 1000),
+        coop: rateLimiter(6, 10_000),
       };
       limits.set(id, limit);
     }
@@ -165,10 +171,19 @@ export async function connect(name: string, on: Handlers) {
     const end = parseMobEnd(data);
     if (end && allow(peerId, 'mobs')) on.mobEnd(peerId, end);
   });
+  agents.onMessage((data, { peerId }) => {
+    if (data === true && allow(peerId, 'chat')) on.agent(peerId);
+  });
+  coops.onMessage((data, { peerId }) => {
+    const message = parseCoop(data, PLANETS.length);
+    if (message !== null && allow(peerId, 'coop')) on.coop(peerId, message);
+  });
   room.onPeerJoin(({ peerId, userId }) => {
     // Trystero has already checked that the peer owns the key behind userId.
     on.join(peerId, hostId !== '' && userId === hostId, isRelayed(peerId));
     void measure(peerId);
+    // Before the name, so they know it when they announce us.
+    if (isAgent) agents.send(true, { target: peerId }).catch(ignore);
     names.send(name, { target: peerId }).catch(ignore);
     crates.send(on.crateRounds(), { target: peerId }).catch(ignore);
     for (const { planet, blocks } of on.allDug()) sendDug(planet, blocks, { target: peerId });
@@ -233,6 +248,7 @@ export async function connect(name: string, on: Handlers) {
       void rocketEnds.send([owner, id, shotDown]).catch(ignore),
     sendCrates: (rounds: number[]) => void crates.send(rounds).catch(ignore),
     sendChat: (text: string) => void chats.send(text).catch(ignore),
+    sendCoop: (id: string, message: CoopMessage) => void coops.send(message, { target: id }).catch(ignore),
     leave: () => {
       clearInterval(measuring);
       room.leave().catch(ignore);
@@ -243,7 +259,7 @@ export async function connect(name: string, on: Handlers) {
 export type Connection = Awaited<ReturnType<typeof connect>>;
 
 /** Pushes "somebody joined" to the site owner's phone, at most every 10 minutes per browser. */
-export function alertOwner() {
+export function alertOwner(isAgent: boolean) {
   const { ntfyTopic, alertHostname } = gameConfig;
   if (!ntfyTopic || location.hostname !== alertHostname) return;
   const last = Number(localStorage.getItem('play-alerted'));
@@ -252,8 +268,8 @@ export function alertOwner() {
     method: 'POST',
     body: JSON.stringify({
       topic: ntfyTopic,
-      title: 'Someone joined your arena',
-      message: 'Tap to play against them.',
+      title: isAgent ? 'An agent joined your arena' : 'Someone joined your arena',
+      message: `Tap to play against ${isAgent ? 'it' : 'them'}.`,
       tags: ['rocket'],
       priority: 4,
       click: `https://${alertHostname}/play`,

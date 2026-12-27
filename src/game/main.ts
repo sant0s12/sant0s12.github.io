@@ -1,8 +1,9 @@
 import { diagnostics } from './relays';
 import { alertOwner, connect, relayOnly, getHostKey, setHostKey, type Connection } from './net';
 import { checkNetwork } from './punch';
-import { MOBS, PLANETS, wrapX, type RemotePilot } from './planets';
-import { SHOP, Surface, type FootInput, type Other } from './surface';
+import { COLUMNS, MOBS, PLANETS, TILE, blockAt, deltaX, wrapX, type RemotePilot } from './planets';
+import { degrees, exposeToAgents, type CoopAnswer, type CoopState } from './agent';
+import { SHOP, Surface, type FootInput, type Other, type Upgrade } from './surface';
 import {
   paintPlanet,
   paintSky,
@@ -56,7 +57,7 @@ import {
   type Ship,
 } from './sim';
 
-type Player = { name: string; isHost: boolean; relayed: boolean; latency: number | null; hue: number; state: RemoteState | null; pilot: RemotePilot | null; seen: number };
+type Player = { name: string; isHost: boolean; isAgent: boolean; coop: CoopState; relayed: boolean; latency: number | null; hue: number; state: RemoteState | null; pilot: RemotePilot | null; seen: number };
 type Spark = { x: number; y: number; vx: number; vy: number; life: number; smoke?: boolean };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -79,6 +80,9 @@ const rocketButton = $('rocket');
 const actionButton = $('action');
 const shopButton = $('shop-open');
 const shopPanel = $('shop');
+const coopButton = $('coop-open');
+const coopPanel = $('coop');
+const coopRequest = $('coop-request');
 
 const BOT = 'bot';
 const SEND_INTERVAL = 1000 / 20;
@@ -115,17 +119,20 @@ const pageTitle = document.title;
 
 // ── Chat and status ─────────────────────────────────────────────────────────
 
-function addLine(text: string, author?: { name: string; isHost: boolean }) {
+function addLine(text: string, author?: { name: string; isHost: boolean; isAgent: boolean; isSelf?: boolean }) {
+  // Agents don't have to hear themselves.
+  if (!text.startsWith('·') && !author?.isSelf) agent.tell(author ? { from: author.name, text } : { text });
   const atBottom = chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 40;
   const line = document.createElement('li');
   if (author) {
     const who = document.createElement('strong');
     who.textContent = author.name;
     line.append(who);
-    if (author.isHost) {
+    for (const role of [author.isHost && 'host', author.isAgent && 'agent']) {
+      if (!role) continue;
       const badge = document.createElement('span');
       badge.className = 'badge';
-      badge.textContent = 'host';
+      badge.textContent = role;
       line.append(' ', badge);
     }
     line.append(' ', text);
@@ -150,6 +157,10 @@ const nameOf = (id: string) =>
 /** On planets, creatures and lava kill too. */
 const describeKiller = (by: string) =>
   by === 'lava' ? 'Lava' : by.startsWith('mob:') ? (MOBS[Number(by.slice(4))]?.name ?? 'something') : nameOf(by);
+const isAlly = (id: string) => players.get(id)?.coop === 'team';
+/** The name over a ship or pilot */
+const labelOf = ({ name, isHost, isAgent, coop }: Player) =>
+  name + (isHost ? ' ★' : '') + (isAgent ? ' (agent)' : '') + (coop === 'team' ? ' · co-op' : '');
 const capitalize = (text: string) => text[0].toUpperCase() + text.slice(1);
 
 function hideRoute() {
@@ -219,10 +230,10 @@ function updateHud(now: number) {
 
 // ── Joining and leaving ─────────────────────────────────────────────────────
 
-async function start(online: boolean) {
+async function start(online: boolean, name = nameInput.value) {
   const current = ++session;
-  selfName = cleanText(nameInput.value, 20) || `Pilot ${Math.floor(Math.random() * 900 + 100)}`;
-  localStorage.setItem('play-name', cleanText(nameInput.value, 20));
+  selfName = cleanText(name, 20) || `Pilot ${Math.floor(Math.random() * 900 + 100)}`;
+  if (!agent.active) localStorage.setItem('play-name', cleanText(name, 20));
   selfId = 'me';
   ship = spawnShip();
   surface.reset();
@@ -244,6 +255,7 @@ async function start(online: boolean) {
   joinForm.hidden = true;
   game.classList.add('playing');
   document.documentElement.classList.add('in-arena');
+  updateCoop();
   chatInput.disabled = !online;
   chatInput.placeholder = online ? 'Say something' : 'Join online to chat';
   statusText.textContent = online ? 'Connecting…' : 'Practice';
@@ -251,32 +263,35 @@ async function start(online: boolean) {
   resize();
   lastFrame = performance.now();
   requestAnimationFrame(frame);
+  tickInBackground();
   if (!online) return;
 
   let peerProblemShown = false;
   try {
     const active = () => session === current;
-    const opened = await connect(selfName, {
+    const opened = await connect(selfName, agent.active, {
       join(id, isHost, relayed) {
         if (!active()) return;
         if (relayed) {
           const why = relayOnly ? 'Direct connections are off for testing' : 'Your networks block a direct connection';
           addLine(`${why}, so this runs over public relays, encrypted. Expect some lag.`);
         }
-        players.set(id, { name: 'Someone', isHost, relayed, latency: null, hue: hueOf(id), state: null, pilot: null, seen: 0 });
+        players.set(id, { name: 'Someone', isHost, isAgent: false, coop: 'none', relayed, latency: null, hue: hueOf(id), state: null, pilot: null, seen: 0 });
         notifyHiddenTab();
       },
       leave(id) {
         if (!active() || !players.has(id)) return;
         addLine(`${nameOf(id)} left`);
         players.delete(id);
+        updateCoop();
       },
       name(id, name) {
         const player = players.get(id);
         if (!active() || !player || !name || player.name === name) return;
         const first = player.name === 'Someone';
         player.name = name;
-        if (first) addLine(`${name}${player.isHost ? ' (host)' : ''} joined`);
+        updateCoop();
+        if (first) addLine(`${name}${player.isHost ? ' (host)' : player.isAgent ? ' (agent)' : ''} joined`);
       },
       state(id, state) {
         const player = players.get(id);
@@ -345,6 +360,16 @@ async function start(online: boolean) {
         if (active()) surface.mobEnd(id, planet, mob, type, x, y);
       },
       crateRounds: () => crates.map((crate) => crate.round),
+      agent(id) {
+        const player = players.get(id);
+        if (active() && player) player.isAgent = true;
+      },
+      coop(id, message) {
+        const player = players.get(id);
+        if (!active() || !player) return;
+        if (typeof message !== 'number') heardCoop(id, player, message);
+        else if (player.coop === 'team') surface.shareRelic(message, player.name);
+      },
       latency(id, ms) {
         const player = players.get(id);
         if (active() && player) player.latency = ms;
@@ -370,7 +395,7 @@ async function start(online: boolean) {
     selfId = opened.selfId;
     for (const flying of [...bullets, ...rockets]) if (flying.owner === 'me') flying.owner = selfId;
     if (!opened.selfIsHost) {
-      alertOwner();
+      alertOwner(agent.active);
       addLine("I just got a ping that you're here. If I don't show up, write to me on LinkedIn.");
     }
     void reportNetwork(active);
@@ -391,6 +416,7 @@ async function reportNetwork(active: () => boolean) {
 }
 
 function leave() {
+  agent.stop();
   session += 1;
   connection?.leave();
   connection = null;
@@ -403,6 +429,9 @@ function leave() {
   scores.textContent = '';
   hideRoute();
   releaseControls();
+  tickInBackground();
+  players = new Map();
+  updateCoop();
   shopPanel.hidden = actionButton.hidden = shopButton.hidden = rocketButton.hidden = true;
   resize();
   draw(performance.now());
@@ -425,7 +454,8 @@ function releaseControls() {
   fireButton.classList.remove('pressed');
 }
 
-function controls(): Controls {
+function controls(now: number): Controls {
+  if (agent.active) return agent.controls(now);
   const down = (...codes: string[]) => codes.some((code) => keys.has(code));
   const result: Controls = {
     turn: (down('ArrowRight', 'KeyD') ? 1 : 0) - (down('ArrowLeft', 'KeyA') ? 1 : 0),
@@ -448,7 +478,8 @@ function controls(): Controls {
 
 /** The same controls, for a pilot on foot */
 function footControls(now: number): FootInput {
-  const { turn, thrust, fire } = controls();
+  if (agent.active) return { ...agent.controls(now), mouse: null };
+  const { turn, thrust, fire } = controls(now);
   const down = keys.has('ArrowDown') || keys.has('KeyS');
   const onArt = ratio / pixel;
   const result: FootInput = {
@@ -507,7 +538,7 @@ addEventListener('keyup', (event) => keys.delete(event.code));
 addEventListener('blur', releaseControls);
 chatInput.addEventListener('focus', releaseControls);
 
-const onControl = (event: Event) => event.target instanceof Element && event.target.closest('button, form, #shop') !== null;
+const onControl = (event: Event) => event.target instanceof Element && event.target.closest('button, form, #shop, #coop, #coop-request') !== null;
 const moveMouse = (event: PointerEvent) => {
   const box = stage.getBoundingClientRect();
   mouse.x = event.clientX - box.left;
@@ -563,6 +594,10 @@ rocketButton.addEventListener('pointerdown', (event) => {
   event.preventDefault();
   launchRocket();
 });
+coopButton.addEventListener('click', () => {
+  coopPanel.hidden = !coopPanel.hidden;
+  updateCoop();
+});
 actionButton.addEventListener('click', () => act());
 shopButton.addEventListener('click', () => toggleShop());
 for (const item of SHOP) {
@@ -613,10 +648,11 @@ function shipAt(id: string, now: number): { x: number; y: number } | null {
 }
 
 function launchRocket() {
-  if (!playing || carried === 0 || ship.respawn > 0) return;
+  if (!playing || carried === 0 || ship.respawn > 0) return false;
   if (surface.active) {
-    if (surface.bomb()) carried -= 1;
-    return;
+    if (!surface.bomb()) return false;
+    carried -= 1;
+    return true;
   }
   carried -= 1;
   ship.shield = 0;
@@ -624,6 +660,7 @@ function launchRocket() {
   let target = '';
   let nearest = Infinity;
   for (const id of [BOT, ...players.keys()]) {
+    if (isAlly(id)) continue;
     const at = shipAt(id, now);
     if (!at) continue;
     const distance = Math.hypot(delta(ship.x, at.x), delta(ship.y, at.y));
@@ -632,6 +669,7 @@ function launchRocket() {
   const rocket = makeRocket({ id: ++launched, target, x: ship.x, y: ship.y, angle: ship.angle }, selfId);
   rockets.push(rocket);
   connection?.sendLaunch(rocket);
+  return true;
 }
 
 type Flying = { x: number; y: number };
@@ -648,7 +686,7 @@ function hurt(target: Ship, amount: number, from: Flying) {
 }
 
 function damageShip(amount: number, owner: string, how: string, from: Flying) {
-  if (ship.shield > 0) return;
+  if (ship.shield > 0 || isAlly(owner)) return;
   hurt(ship, amount, from);
   if (ship.hp > 0) {
     const { engine, wing } = damageOf(ship.hp);
@@ -687,23 +725,26 @@ function damageBot(amount: number, from: Flying) {
 const planetBelow = () =>
   ship.respawn > 0 ? -1 : PLANETS.findIndex(({ x, y, radius }) => touches(ship, { x, y }, radius + SHIP_RADIUS));
 
+/** Everyone else who is on a planet */
+function landedPlayers() {
+  const now = performance.now();
+  const found = new Map<string, Other>();
+  for (const [id, player] of players) {
+    if (!isLanded(player, now)) continue;
+    const pilot = player.pilot!;
+    const age = Math.min(0.2, (now - player.seen) / 1000);
+    const y = pilot.y + (pilot.grounded ? 0 : pilot.vy * age);
+    found.set(id, { name: labelOf(player), ally: player.coop === 'team', tint: tintOf(player.hue), pilot: { ...pilot, x: wrapX(pilot.x + pilot.vx * age), y } });
+  }
+  return found;
+}
+
 const surface = new Surface({
   selfId: () => selfId,
   tint: () => OWN,
   ship: () => ship,
   connection: () => connection,
-  others() {
-    const now = performance.now();
-    const found = new Map<string, Other>();
-    for (const [id, player] of players) {
-      if (!isLanded(player, now)) continue;
-      const pilot = player.pilot!;
-      const age = Math.min(0.2, (now - player.seen) / 1000);
-      const y = pilot.y + (pilot.grounded ? 0 : pilot.vy * age);
-      found.set(id, { name: player.name, tint: tintOf(player.hue), pilot: { ...pilot, x: wrapX(pilot.x + pilot.vx * age), y } });
-    }
-    return found;
-  },
+  others: landedPlayers,
   practising: () => practising,
   say: (text) => addLine(text),
   hint(key, text) {
@@ -712,6 +753,10 @@ const surface = new Surface({
     addLine(text);
   },
   label: (text, x, y, size, color) => void labels.push({ text, x, y, size, color }),
+  isAlly,
+  foundRelic(planet) {
+    for (const [id, { coop }] of players) if (coop === 'team') connection?.sendCoop(id, planet);
+  },
   addRocket() {
     if (carried >= MAX_ROCKETS) return false;
     carried += 1;
@@ -738,10 +783,14 @@ const surface = new Surface({
 
 /** Lands or takes off. */
 function act() {
-  if (!playing) return;
-  if (surface.active) return surface.leave();
+  if (!playing) return false;
+  if (surface.active) {
+    const ready = surface.atShip;
+    surface.leave();
+    return ready;
+  }
   const planet = planetBelow();
-  if (planet < 0) return;
+  if (planet < 0) return false;
   // Nothing can follow us down there.
   for (const rocket of rockets) if (rocket.target === selfId) connection?.sendRocketEnd(rocket.owner, rocket.id, false);
   rockets = [];
@@ -750,6 +799,7 @@ function act() {
   bot = null;
   hintsShown.add('land');
   surface.land(planet);
+  return true;
 }
 
 function toggleShop() {
@@ -768,6 +818,23 @@ function updateShop() {
     button.querySelector('span')!.textContent = owned ? 'Owned' : useless ? 'Full' : `${item.cost} ◆`;
   }
 }
+
+const agent = exposeToAgents({
+  join: (name, online) => start(online, name),
+  leave: () => playing && leave(),
+  playing: () => playing,
+  look,
+  act,
+  rocket: launchRocket,
+  buy: (item) => surface.active && SHOP.some(({ id }) => id === item) && surface.buy(item as Upgrade),
+  say,
+  coop(name, answer) {
+    const wanted = name.trim().toLowerCase();
+    const found = [...players].filter(([, player]) => player.name.toLowerCase() === wanted);
+    // With two of the same name, whoever this answer fits
+    return found.some(([id]) => answerCoop(id, answer));
+  },
+});
 
 function updateButtons() {
   const set = (button: HTMLElement, text: string) => {
@@ -846,6 +913,98 @@ function updateRockets(dt: number, now: number) {
   rockets = rockets.filter((rocket) => rocket.life > 0);
 }
 
+// ── Co-op ───────────────────────────────────────────────────────────────────
+
+/** Two players agree to it, and both keep track. With three, everyone asks everyone. */
+function setCoop(id: string, player: Player, state: CoopState) {
+  const before = player.coop;
+  player.coop = state;
+  if (state === 'team') {
+    addLine(`You and ${player.name} play co-op now. You can't hurt each other, and share relics on the same planet.`);
+    // What's already on its way doesn't count any more.
+    for (const rocket of rockets) {
+      if (rocket.owner !== id || rocket.target !== selfId) continue;
+      rocket.life = 0;
+      connection?.sendRocketEnd(rocket.owner, rocket.id, false);
+    }
+  } else if (before === 'team') addLine(`Co-op with ${player.name} is over.`);
+  updateCoop();
+}
+
+/** Asks for co-op or answers. Returns whether that made sense. */
+function answerCoop(id: string, answer: CoopAnswer): boolean {
+  const player = players.get(id);
+  if (!player || !connection) return false;
+  const { coop } = player;
+  // Two people who ask each other agree.
+  if (coop === 'wants' && (answer === 'accept' || answer === 'ask')) {
+    connection.sendCoop(id, 'accept');
+    setCoop(id, player, 'team');
+  } else if (coop === 'wants' && answer === 'decline') {
+    connection.sendCoop(id, 'decline');
+    setCoop(id, player, 'none');
+  } else if (coop === 'none' && answer === 'ask') {
+    connection.sendCoop(id, 'ask');
+    addLine(`You asked ${player.name} to play co-op.`);
+    setCoop(id, player, 'asked');
+  } else if ((coop === 'team' || coop === 'asked') && answer === 'end') {
+    connection.sendCoop(id, 'end');
+    setCoop(id, player, 'none');
+  } else return false;
+  return true;
+}
+
+function heardCoop(id: string, player: Player, answer: CoopAnswer) {
+  const { coop } = player;
+  if (answer === 'ask' && coop === 'asked') {
+    // Both asked at the same time.
+    connection?.sendCoop(id, 'accept');
+    setCoop(id, player, 'team');
+  } else if (answer === 'ask' && coop === 'none') {
+    addLine(`${player.name} wants to play co-op with you.`);
+    notifyHiddenTab();
+    setCoop(id, player, 'wants');
+  } else if (answer === 'accept' && coop === 'asked') setCoop(id, player, 'team');
+  else if (answer === 'decline' && coop === 'asked') {
+    addLine(`${player.name} would rather not play co-op right now.`);
+    setCoop(id, player, 'none');
+  } else if (answer === 'end' && coop !== 'none') setCoop(id, player, 'none');
+}
+
+/** Shows the players to ask, and the first request without an answer. */
+function updateCoop() {
+  coopButton.hidden = players.size === 0;
+  if (players.size === 0) coopPanel.hidden = true;
+  const make = (text: string, id: string, answer: CoopAnswer) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = text;
+    button.addEventListener('click', () => answerCoop(id, answer));
+    return button;
+  };
+  coopPanel.replaceChildren(
+    ...[...players].map(([id, player]) => {
+      const row = document.createElement('div');
+      const name = document.createElement('span');
+      name.textContent = player.name + (player.isAgent ? ' (agent)' : '');
+      row.append(name);
+      if (player.coop === 'none') row.append(make('Ask', id, 'ask'));
+      else if (player.coop === 'asked') row.append(make('Take back', id, 'end'));
+      else if (player.coop === 'team') row.append(make('End', id, 'end'));
+      else row.append(make('Accept', id, 'accept'), make('No', id, 'decline'));
+      return row;
+    }),
+  );
+  const asking = [...players].find(([, { coop }]) => coop === 'wants');
+  coopRequest.hidden = !asking;
+  if (!asking) return coopRequest.replaceChildren();
+  const text = document.createElement('span');
+  text.textContent = `${asking[1].name}: co-op?`;
+  const accept = make('Accept', asking[0], 'accept');
+  accept.className = 'primary';
+  coopRequest.replaceChildren(text, accept, make('No', asking[0], 'decline'));
+}
+
 /** Damaged ships trail smoke, and fire just before the end. */
 function smoke(at: Flying, look: Pick<Ship, 'hp' | 'angle' | 'weakSide'>, dt: number) {
   if (look.hp <= 0 || look.hp > 3 || Math.random() > dt * (look.hp === 3 ? 7 : look.hp === 2 ? 22 : 32)) return;
@@ -895,7 +1054,7 @@ function updateSpace(dt: number, now: number) {
     ship.respawn -= dt;
     if (ship.respawn <= 0) ship = spawnShip(ship.kills);
   } else {
-    const bullet = stepShip(ship, controls(), dt, selfId);
+    const bullet = stepShip(ship, controls(now), dt, selfId);
     shoot(bullet);
     if (bullet) connection?.sendShot(ship.x, ship.y, ship.angle);
     if (bullet && surface.upgrades.has('rapid')) ship.cooldown *= 0.6;
@@ -924,7 +1083,7 @@ function updateSpace(dt: number, now: number) {
   for (const bullet of bullets) {
     if (bullet.life <= 0) continue;
     // Everyone decides hits on their own ship, so what you dodge on screen misses you.
-    if (bullet.owner !== selfId && ship.respawn <= 0 && hits(bullet, ship.x, ship.y, dt)) {
+    if (bullet.owner !== selfId && !isAlly(bullet.owner) && ship.respawn <= 0 && hits(bullet, ship.x, ship.y, dt)) {
       bullet.life = 0;
       explode(bullet.x, bullet.y, 5);
       damageShip(1, bullet.owner, ' shot you down', bullet);
@@ -934,7 +1093,7 @@ function updateSpace(dt: number, now: number) {
       damageBot(1, bullet);
     } else {
       for (const [id, player] of players) {
-        if (bullet.owner === id || !isHere(player, now) || player.state!.hp <= 0) continue;
+        if (bullet.owner === id || (bullet.owner === selfId && isAlly(id)) || !isHere(player, now) || player.state!.hp <= 0) continue;
         const position = remotePosition(player, now);
         if (!hits(bullet, position.x, position.y, dt)) continue;
         bullet.life = 0; // only for show, the owner of that ship counts the damage
@@ -958,13 +1117,31 @@ function updateSpace(dt: number, now: number) {
   sparks = sparks.filter((spark) => spark.life > 0);
 }
 
-function frame(now: number) {
-  if (!playing) return;
+function step(now: number) {
   const dt = Math.min(0.05, Math.max(0, (now - lastFrame) / 1000));
   lastFrame = now;
   update(dt, now);
+}
+
+function frame(now: number) {
+  if (!playing) return;
+  step(now);
   draw(now);
   requestAnimationFrame(frame);
+}
+
+/** Browsers stop drawing hidden tabs, where agents often play. Timers in workers keep running. */
+let ticker: Worker | null = null;
+function tickInBackground() {
+  const wanted = playing && agent.active && document.hidden;
+  if (wanted === (ticker !== null)) return;
+  if (ticker) {
+    ticker.terminate();
+    ticker = null;
+    return;
+  }
+  ticker = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 40)'])));
+  ticker.onmessage = () => playing && document.hidden && step(performance.now());
 }
 
 // ── Drawing ─────────────────────────────────────────────────────────────────
@@ -1170,7 +1347,7 @@ function drawWorld(now: number) {
     const position = remotePosition(player, now);
     const at = toScreen(position.x, position.y);
     const tint = tintOf(player.hue);
-    drawShip(at, player.state!, player.state!.golden ? GOLD : tint, player.state!.shielded, player.name + (player.isHost ? ' ★' : ''));
+    drawShip(at, player.state!, player.state!.golden ? GOLD : tint, player.state!.shielded, labelOf(player));
     drawPointer(at, tint);
   }
   const middle = toScreen(ship.x, ship.y);
@@ -1216,6 +1393,141 @@ function draw(now: number) {
   }
 }
 
+// ── Agents ──────────────────────────────────────────────────────────────────
+
+function say(raw: string): boolean {
+  const text = cleanText(raw, 240);
+  if (!text || !connection) return false;
+  connection.sendChat(text);
+  addLine(text, { name: selfName, isHost: connection.selfIsHost, isAgent: agent.active, isSelf: true });
+  chatLog.scrollTop = chatLog.scrollHeight;
+  if (!players.size) addLine('Nobody else is here yet, so nobody will see that.');
+  return true;
+}
+
+const MAP_WIDTH = 41;
+const MAP_HEIGHT = 25;
+const LEGEND = {
+  '.': 'open', '#': 'rock or soil, can be dug', '*': 'crystals in rock', '=': 'unbreakable', '~': 'lava, deadly',
+  '@': 'you', S: 'your ship', C: 'chest', R: 'relic', m: 'creature', G: 'Guardian', P: 'player', o: 'lying crystal, heart or rocket',
+};
+
+/** What an agent sees. Roughly what's on the screen, in words and numbers. */
+function look() {
+  const now = performance.now();
+  if (!playing) return { playing: false };
+  const below = surface.active ? -1 : planetBelow();
+  const seen = surface.active ? surface.view() : null;
+  const me = seen ? seen.pilot : ship;
+  /** Direction and distance, in space or on the ground */
+  const toward = (x: number, y: number) => {
+    const dx = seen ? deltaX(me.x, x) : delta(me.x, x);
+    const dy = seen ? y - me.y : delta(me.y, y);
+    return { direction: degrees(Math.atan2(dy, dx)), distance: Math.round(Math.hypot(dx, dy)) };
+  };
+  const near = <T extends { distance: number }>(list: T[], reach: number, most: number) =>
+    list.filter(({ distance }) => distance <= reach).sort((a, b) => a.distance - b.distance).slice(0, most);
+
+  const others = [...players.entries()].flatMap(([id, player]) => {
+    const base = { name: player.name, agent: player.isAgent, coop: player.coop };
+    if (isHere(player, now)) {
+      const at = remotePosition(player, now);
+      const { hp, vx, vy, shielded } = player.state!;
+      return { ...base, place: 'space', hearts: hp, ...(seen ? {} : { ...toward(at.x, at.y), vx, vy, shielded }) };
+    }
+    if (!isLanded(player, now)) return { ...base, place: 'away' };
+    const { planet, x, y, hp, aboard } = landedPlayers().get(id)?.pilot ?? player.pilot!;
+    const same = seen && planet === surface.planet;
+    return { ...base, place: PLANETS[planet].name, hearts: hp, aboard, ...(same ? toward(x, y - 7) : {}) };
+  });
+  const enemyBot =
+    bot && bot.respawn <= 0
+      ? [{ name: 'Bot', agent: true, coop: 'none', place: 'space', hearts: bot.hp, ...toward(bot.x, bot.y), vx: Math.round(bot.vx), vy: Math.round(bot.vy), shielded: bot.shield > 0 }]
+      : [];
+
+  const common = {
+    playing: true,
+    online: connection !== null,
+    place: seen ? PLANETS[surface.planet].name : 'space',
+    can: {
+      land: below >= 0 ? PLANETS[below].name : null,
+      takeOff: surface.atShip,
+      rocket: carried > 0,
+    },
+    players: [...others, ...enemyBot],
+  };
+  const own = {
+    name: selfName, kills: ship.kills, rockets: carried, crystals: surface.crystals,
+    relics: [...surface.relics].map((i) => PLANETS[i].relic), upgrades: [...surface.upgrades], shipHearts: ship.hp,
+  };
+
+  if (!seen) {
+    return {
+      ...common,
+      you: {
+        ...own, alive: ship.respawn <= 0, hearts: ship.hp, heading: degrees(ship.angle),
+        x: Math.round(ship.x), y: Math.round(ship.y), vx: Math.round(ship.vx), vy: Math.round(ship.vy),
+        shielded: ship.shield > 0, boosting: ship.boost > 0,
+      },
+      planets: PLANETS.map(({ name, x, y }, i) => ({ name, relicFound: surface.relics.has(i), ...toward(x, y) })),
+      crates: near(
+        crates.flatMap((crate, i) => {
+          const spot = crateSpot(i, crate.round);
+          return crate.wait > 0 ? [] : [{ holds: pickupOf(i), ...toward(spot.x, spot.y) }];
+        }),
+        600, 11,
+      ),
+      rocketsAfterYou: rockets.filter(({ target }) => target === selfId).map(({ x, y }) => toward(x, y)),
+      bullets: near(
+        bullets.filter(({ owner }) => owner !== selfId && !isAlly(owner)).map(({ x, y, vx, vy }) => ({ ...toward(x, y), flying: degrees(Math.atan2(vy, vx)) })),
+        400, 12,
+      ),
+    };
+  }
+
+  const { pilot, world, mobs, chests, relic, drops, shots, satchel } = seen;
+  const left = Math.floor(pilot.x / TILE) - (MAP_WIDTH >> 1);
+  const top = Math.floor((pilot.y - 1) / TILE) - (MAP_HEIGHT >> 1);
+  const map = Array.from({ length: MAP_HEIGHT }, (_, row) =>
+    Array.from({ length: MAP_WIDTH }, (_, column) => {
+      const block = blockAt(world, left + column, top + row);
+      const fixed = world.fixed.has((top + row) * COLUMNS + ((left + column + COLUMNS) % COLUMNS));
+      return fixed ? '=' : '.###*#~='[block];
+    }),
+  );
+  const mark = (spot: { x: number; y: number }, sign: string) => {
+    const column = Math.floor((pilot.x + deltaX(pilot.x, spot.x)) / TILE) - left;
+    const row = Math.floor((spot.y - 1) / TILE) - top;
+    if (map[row]?.[column]) map[row][column] = sign;
+  };
+  for (const drop of drops) mark(drop, 'o');
+  for (const chest of chests) mark(chest, 'C');
+  if (relic) mark(relic, 'R');
+  mark(seen.ship, 'S');
+  for (const mob of mobs) mark(mob, mob.type === 3 ? 'G' : 'm');
+  for (const { pilot: other } of landedPlayers().values()) if (other.planet === surface.planet && !other.aboard) mark(other, 'P');
+  mark(pilot, '@');
+  const view = near(mobs.map((mob) => ({ kind: MOBS[mob.type].name, hearts: mob.hp, ...toward(mob.x, mob.y - mob.height / 2 + 7) })), 260, 12);
+  return {
+    ...common,
+    you: {
+      ...own, alive: pilot.respawn <= 0 && surface.phase === 'foot', phase: surface.phase, hearts: pilot.hp,
+      onGround: pilot.grounded, fuel: Math.round(pilot.fuel * 100) / 100, aim: degrees(pilot.aim),
+      x: Math.round(pilot.x), y: Math.round(pilot.y), vx: Math.round(pilot.vx), vy: Math.round(pilot.vy),
+    },
+    ship: toward(seen.ship.x, seen.ship.y),
+    relic: relic && { name: PLANETS[surface.planet].relic, ...toward(relic.x, relic.y) },
+    lostCrystals: satchel && { amount: satchel.amount, ...toward(satchel.x, satchel.y) },
+    creatures: view,
+    chests: near(chests.map(({ x, y }) => toward(x, y)), 200, 5),
+    shots: near(shots.map(({ x, y, vx, vy }) => ({ ...toward(x, y + 7), flying: degrees(Math.atan2(vy, vx)) })), 200, 10),
+    shop: SHOP.filter(({ id }) => !surface.upgrades.has(id)).map(({ id, name, about, cost }) => ({ item: id, name, about, cost })),
+    blockSize: TILE,
+    map: map.map((row) => row.join('')),
+    legend: LEGEND,
+  };
+}
+
 // ── Setup ───────────────────────────────────────────────────────────────────
 
 joinForm.addEventListener('submit', (event) => {
@@ -1227,15 +1539,11 @@ joinForm.addEventListener('submit', (event) => {
 $('leave').addEventListener('click', leave);
 chatForm.addEventListener('submit', (event) => {
   event.preventDefault();
-  const text = cleanText(chatInput.value, 240);
-  if (!text || !connection) return;
-  connection.sendChat(text);
-  addLine(text, { name: selfName, isHost: connection.selfIsHost });
-  chatLog.scrollTop = chatLog.scrollHeight;
+  if (!say(chatInput.value)) return;
   chatInput.value = '';
-  if (!players.size) addLine('Nobody else is here yet, so nobody will see that.');
 });
 document.addEventListener('visibilitychange', () => {
+  tickInBackground();
   releaseControls();
   if (document.hidden) return;
   unread = 0;
@@ -1251,6 +1559,18 @@ nameInput.value = localStorage.getItem('play-name') ?? '';
 new ResizeObserver(resize).observe(stage);
 void document.fonts.load(`16px ${FONT}`);
 resize();
+
+// The guide is next to this page, also on staging.
+const agentPrompt = $('agent-prompt');
+agentPrompt.querySelector('span')!.textContent = new URL(`${import.meta.env.BASE_URL.replace(/\/$/, '')}/play-agents.md`, location.href).href;
+const copyPrompt = $('copy-prompt');
+copyPrompt.addEventListener('click', () => {
+  navigator.clipboard.writeText(agentPrompt.textContent!.trim()).then(
+    () => (copyPrompt.textContent = 'Copied'),
+    () => (copyPrompt.textContent = "Couldn't copy"),
+  );
+  setTimeout(() => (copyPrompt.textContent = 'Copy'), 2000);
+});
 
 // Host setup, only shown at /play?host
 if (new URLSearchParams(location.search).has('host')) {

@@ -26,7 +26,7 @@ export type FootInput = {
   mouse: { x: number; y: number } | null;
 };
 
-export type Other = { name: string; tint: Tint; pilot: RemotePilot };
+export type Other = { name: string; tint: Tint; ally: boolean; pilot: RemotePilot };
 
 type Host = {
   selfId(): string;
@@ -44,6 +44,9 @@ type Host = {
   botDied(): void;
   died(by: string): void;
   takeOff(planet: number): void;
+  isAlly(id: string): boolean;
+  /** We found the relic of this planet, so partners here get it too. */
+  foundRelic(planet: number): void;
 };
 
 type Spark = { x: number; y: number; vx: number; vy: number; life: number; color: string; size: number; falls: boolean };
@@ -231,7 +234,28 @@ export class Surface {
     };
   }
 
+  /** Everything an agent can see here */
+  view() {
+    const { pilot } = this;
+    const world = this.#world;
+    return {
+      pilot, world,
+      ship: { x: this.shipX, y: this.#shipY },
+      relic: this.relics.has(this.planet) ? null : world.relic,
+      chests: world.chests.filter((_, i) => !this.#opened.has(`${this.planet}:${i}`)),
+      mobs: this.#mobs,
+      shots: this.#zaps.filter((zap) => zap.owner !== this.#host.selfId() && !this.#host.isAlly(zap.owner)),
+      drops: this.#drops,
+      satchel: this.#satchel?.planet === this.planet ? this.#satchel : null,
+    };
+  }
+
   // ── What the others tell us ──
+
+  /** A partner found the relic of this planet. */
+  shareRelic(planet: number, name: string) {
+    if (planet === this.planet && !this.relics.has(planet)) this.#takeRelic(`${name} found the ${PLANETS[planet].relic} for both of you!`);
+  }
 
   /** All blocks we know are gone, for somebody who just joined */
   changes(): { planet: number; blocks: number[] }[] {
@@ -352,8 +376,8 @@ export class Surface {
   /** Everyone to shoot at. Pilots seem closer than they are, so aiming prefers them to creatures. */
   #enemies() {
     const found = this.#mobs.map((mob) => ({ x: mob.x, y: mob.y - mob.height / 2, weight: mob.type === HUNTER ? 0.6 : 1 }));
-    for (const { pilot } of this.#here().values()) {
-      if (!pilot.aboard && pilot.hp > 0) found.push({ x: pilot.x, y: pilot.y - 7, weight: 0.6 });
+    for (const { pilot, ally } of this.#here().values()) {
+      if (!ally && !pilot.aboard && pilot.hp > 0) found.push({ x: pilot.x, y: pilot.y - 7, weight: 0.6 });
     }
     return found;
   }
@@ -418,12 +442,8 @@ export class Surface {
       if (this.#mobs.some((mob) => mob.type === GUARDIAN)) {
         this.#host.hint(`locked${this.planet}`, `The ${PLANETS[this.planet].relic} won't move while its Guardian lives.`);
       } else {
-        this.relics.add(this.planet);
-        this.crystals += 5;
-        this.#flash = 0.5;
-        this.#burst(relic.x, relic.y - 14, 50, ['#ffe15a', '#fff3a8', '#ffffff', ...THEMES[this.planet].ore]);
-        this.#host.say(`You found the ${PLANETS[this.planet].relic}! Relics: ${this.relics.size} of ${PLANETS.length}.`);
-        if (this.golden) this.#host.say('All relics are yours. Your ship turns to gold, and everyone can see it.');
+        this.#takeRelic(`You found the ${PLANETS[this.planet].relic}!`);
+        this.#host.foundRelic(this.planet);
       }
     }
     const satchel = this.#satchel;
@@ -438,6 +458,16 @@ export class Surface {
     if (this.#healIn > 0 || pilot.hp >= PILOT_HP) return;
     this.#healIn = 1.2;
     pilot.hp += 1;
+  }
+
+  #takeRelic(text: string) {
+    const { relic } = this.#world;
+    this.relics.add(this.planet);
+    this.crystals += 5;
+    this.#flash = 0.5;
+    this.#burst(relic.x, relic.y - 14, 50, ['#ffe15a', '#fff3a8', '#ffffff', ...THEMES[this.planet].ore]);
+    this.#host.say(`${text} Relics: ${this.relics.size} of ${PLANETS.length}.`);
+    if (this.golden) this.#host.say('All relics are yours. Your ship turns to gold, and everyone can see it.');
   }
 
   #hurt(amount: number, by: string, push: number) {
@@ -595,14 +625,15 @@ export class Surface {
         const power = zap.kind === STRONG ? 2 : 1;
         this.#break(blocks.filter((index) => crack(world, index, power)));
       }
-      if (zap.life > 0 && !mine && pilot.respawn <= 0 && this.phase === 'foot' && zapHits(zap, pilot)) {
+      const friendly = !mine && this.#host.isAlly(zap.owner);
+      if (zap.life > 0 && !mine && !friendly && pilot.respawn <= 0 && this.phase === 'foot' && zapHits(zap, pilot)) {
         zap.life = 0;
         hit = true;
         if (zap.kind !== BOMB) this.#hurt(1, zap.owner, Math.sign(zap.vx) * 50);
       }
       if (zap.life > 0) {
         for (const [id, other] of others) {
-          if (id === zap.owner || other.pilot.aboard || other.pilot.hp <= 0) continue;
+          if (id === zap.owner || (mine && other.ally) || other.pilot.aboard || other.pilot.hp <= 0) continue;
           if (!zapHits(zap, { ...other.pilot, width: 7, height: 14 })) continue;
           zap.life = 0; // only for show, they count the damage
           hit = true;
@@ -631,8 +662,8 @@ export class Surface {
     const dy = pilot.y - 7 - zap.y;
     const distance = Math.hypot(dx, dy);
     if (distance < 34) {
-      // Your own blast only throws you.
-      if (!mine) this.#hurt(2, zap.owner, 0);
+      // Your own blast, or one of a partner, only throws you.
+      if (!mine && !this.#host.isAlly(zap.owner)) this.#hurt(2, zap.owner, 0);
       pilot.vx += (dx / (distance || 1)) * 150;
       pilot.vy += (dy / (distance || 1)) * 190;
     }
@@ -972,9 +1003,11 @@ export class Surface {
       const at = this.#pointer(pen, this.#sx(spot.x), this.#sy(spot.y), width, height, tint);
       if (!at) return;
       const meters = Math.round(Math.hypot(deltaX(this.pilot.x, spot.x), spot.y - this.pilot.y) / TILE);
-      const x = Math.min(width - 28, Math.max(28, at.x));
+      const text = `${name} ${meters} m`;
+      const half = Math.min(width / 2, text.length * 2.9); // about half as wide as the text
+      const x = Math.min(width - half, Math.max(half, at.x));
       const y = at.y > height / 2 ? at.y - 9 : at.y + 14;
-      this.#host.label(`${name} ${meters} m`, x, y, 17, tint.light);
+      this.#host.label(text, x, y, 17, tint.light);
     };
     if (this.phase === 'foot') {
       if (!this.relics.has(this.planet)) guides.unshift([{ x: world.relic.x, y: world.relic.y - 12 }, GOLD, 'Relic']);
