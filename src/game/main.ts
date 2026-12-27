@@ -3,6 +3,7 @@ import { alertOwner, connect, relayStates, getHostKey, setHostKey, type Connecti
 import { checkNetwork } from './punch';
 import { COLUMNS, MOBS, PLANETS, TILE, blockAt, deltaX, wrapX, type RemotePilot } from './planets';
 import { Coach } from './coach';
+import { Referee } from './referee';
 import { degrees, exposeToAgents, type CoopAnswer, type CoopState } from './agent';
 import { SHOP, Surface, type FootInput, type Other, type Upgrade } from './surface';
 import {
@@ -58,7 +59,7 @@ import {
   type Ship,
 } from './sim';
 
-type Player = { name: string; isHost: boolean; isAgent: boolean; coop: CoopState; relayed: boolean; latency: number | null; hue: number; state: RemoteState | null; pilot: RemotePilot | null; seen: number };
+type Player = { name: string; isHost: boolean; isAgent: boolean; coop: CoopState; relayed: boolean; open: boolean; fouls: number; warnedAt: number; latency: number | null; hue: number; state: RemoteState | null; pilot: RemotePilot | null; seen: number };
 type Spark = { x: number; y: number; vx: number; vy: number; life: number; smoke?: boolean };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -110,6 +111,7 @@ const hintsShown = new Set<string>();
 /** `wait` is the time until the crate shows up at its new spot. */
 let crates: { round: number; wait: number }[] = [];
 let players = new Map<string, Player>();
+let referee = new Referee();
 let lastFrame = 0;
 let lastSend = 0;
 let lastHud = 0;
@@ -158,6 +160,22 @@ const nameOf = (id: string) =>
 /** On planets, creatures and lava kill too. */
 const describeKiller = (by: string) =>
   by === 'lava' ? 'Lava' : by.startsWith('mob:') ? (MOBS[Number(by.slice(4))]?.name ?? 'something') : nameOf(by);
+
+/** Returns whether what a player sent follows the rules. If not, they hear why. */
+function fair(id: string, wrong: string | null) {
+  const player = players.get(id);
+  if (!wrong || !player) return !wrong;
+  player.fouls += 1;
+  const now = performance.now();
+  if (now - player.warnedAt > 2000) {
+    player.warnedAt = now;
+    connection?.sendFoul(id, wrong);
+  }
+  // A few can happen when messages get lost.
+  if (player.fouls === 15) addLine(`${player.name} ${wrong}. Your game ignores whatever breaks the rules.`);
+  return false;
+}
+
 const isAlly = (id: string) => players.get(id)?.coop === 'team';
 /** The name over a ship or pilot */
 const labelOf = ({ name, isHost, isAgent, coop }: Player) =>
@@ -250,6 +268,7 @@ async function start(online: boolean, name = nameInput.value) {
   // Everyone moves to the highest round, so players who meet agree on the spots.
   crates = Array.from({ length: CRATES }, () => ({ round: Math.floor(Math.random() * 1000), wait: 0 }));
   players = new Map();
+  referee = new Referee();
   attempts = 0;
   chatLog.replaceChildren();
   playing = true;
@@ -271,19 +290,20 @@ async function start(online: boolean, name = nameInput.value) {
   try {
     const active = () => session === current;
     const opened = await connect(selfName, agent.active, {
-      join(id, isHost, relayed) {
+      join(id, isHost, relayed, open) {
         if (!active()) return;
-        if (relayed && !hintsShown.has('relayed')) {
+        if (relayed && !open && !hintsShown.has('relayed')) {
           hintsShown.add('relayed');
           addLine('No direct connection is possible here, so this runs over public relays, encrypted. Expect some lag.');
         }
-        players.set(id, { name: 'Someone', isHost, isAgent: false, coop: 'none', relayed, latency: null, hue: hueOf(id), state: null, pilot: null, seen: 0 });
+        players.set(id, { name: 'Someone', isHost, isAgent: false, coop: 'none', relayed, open, fouls: 0, warnedAt: 0, latency: null, hue: hueOf(id), state: null, pilot: null, seen: 0 });
         notifyHiddenTab();
       },
       leave(id) {
         if (!active() || !players.has(id)) return;
         addLine(`${nameOf(id)} left`);
         players.delete(id);
+        referee.forget(id);
         updateCoop();
       },
       name(id, name) {
@@ -296,13 +316,14 @@ async function start(online: boolean, name = nameInput.value) {
       },
       state(id, state) {
         const player = players.get(id);
-        if (!active() || !player) return;
+        const now = performance.now();
+        if (!active() || !player || !fair(id, referee.ship(id, state, now))) return;
         player.state = state;
         player.pilot = null;
-        player.seen = performance.now();
+        player.seen = now;
       },
       shot(id, shot) {
-        if (active() && players.has(id)) bullets.push(makeBullet(shot.x, shot.y, shot.angle, id));
+        if (active() && players.has(id) && fair(id, referee.shot(id, shot, performance.now()))) bullets.push(makeBullet(shot.x, shot.y, shot.angle, id));
       },
       death(id, killer) {
         const player = players.get(id);
@@ -319,7 +340,7 @@ async function start(online: boolean, name = nameInput.value) {
         notifyHiddenTab();
       },
       launch(id, launch) {
-        if (active() && players.has(id)) rockets.push(makeRocket(launch, id));
+        if (active() && players.has(id) && fair(id, referee.shot(id, launch, performance.now(), true))) rockets.push(makeRocket(launch, id));
       },
       rocketEnd(id, end) {
         // Only the player a rocket was chasing knows how it ended.
@@ -339,7 +360,7 @@ async function start(online: boolean, name = nameInput.value) {
       },
       pilot(id, pilot) {
         const player = players.get(id);
-        if (!active() || !player) return;
+        if (!active() || !player || !fair(id, referee.pilot(id, pilot, performance.now()))) return;
         if (player.pilot?.planet !== pilot.planet) {
           addLine(`${player.name} is landing on ${PLANETS[pilot.planet].name}`);
         }
@@ -348,10 +369,13 @@ async function start(online: boolean, name = nameInput.value) {
         player.seen = performance.now();
       },
       zap(id, zap) {
-        if (active() && players.has(id)) surface.zap(id, zap);
+        if (!active() || !players.has(id) || !fair(id, referee.zap(id, zap, surface.isLeader(id), performance.now()))) return;
+        surface.zap(id, zap);
       },
-      dug(planet, blocks) {
-        if (active()) surface.dug(planet, blocks);
+      dug(id, planet, blocks) {
+        const now = performance.now();
+        if (!active() || (!referee.history(id, now) && !fair(id, referee.dig(id, planet, blocks, now)))) return;
+        surface.dug(planet, blocks);
       },
       allDug: () => surface.changes(),
       mobs(id, planet, mobs) {
@@ -370,6 +394,10 @@ async function start(online: boolean, name = nameInput.value) {
         if (!active() || !player) return;
         if (typeof message !== 'number') heardCoop(id, player, message);
         else if (player.coop === 'team') surface.shareRelic(message, player.name);
+      },
+      foul(id, reason) {
+        // Programs of their own are what this is for, but a bug of ours would show here too.
+        if (active() && players.has(id)) diagnostics.log(`${nameOf(id)} ignored something: ${reason}`);
       },
       latency(id, ms) {
         const player = players.get(id);
@@ -733,7 +761,7 @@ function landedPlayers() {
     const pilot = player.pilot!;
     const age = Math.min(0.2, (now - player.seen) / 1000);
     const y = pilot.y + (pilot.grounded ? 0 : pilot.vy * age);
-    found.set(id, { name: labelOf(player), ally: player.coop === 'team', tint: tintOf(player.hue), pilot: { ...pilot, x: wrapX(pilot.x + pilot.vx * age), y } });
+    found.set(id, { name: labelOf(player), ally: player.coop === 'team', open: player.open, tint: tintOf(player.hue), pilot: { ...pilot, x: wrapX(pilot.x + pilot.vx * age), y } });
   }
   return found;
 }
@@ -1134,6 +1162,7 @@ function updateSpace(dt: number, now: number) {
         if (bullet.owner === id || (bullet.owner === selfId && isAlly(id)) || !isHere(player, now) || player.state!.hp <= 0) continue;
         const position = remotePosition(player, now);
         if (!hits(bullet, position.x, position.y, dt)) continue;
+        if (bullet.owner === selfId && !player.state!.shielded) referee.hit(id, now);
         bullet.life = 0; // only for show, the owner of that ship counts the damage
         explode(bullet.x, bullet.y, 5);
         break;

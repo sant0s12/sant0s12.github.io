@@ -26,7 +26,8 @@ export type FootInput = {
   mouse: { x: number; y: number } | null;
 };
 
-export type Other = { name: string; tint: Tint; ally: boolean; pilot: RemotePilot };
+/** `open`: runs a program of its own, which may not move creatures. */
+export type Other = { name: string; tint: Tint; ally: boolean; open: boolean; pilot: RemotePilot };
 
 type Host = {
   selfId(): string;
@@ -310,9 +311,11 @@ export class Surface {
     return new Map([...this.#host.others()].filter(([, { pilot }]) => pilot.planet === this.planet));
   }
 
+  isLeader = (id: string) => this.active && this.#leader() === id;
+
   /** One player moves the creatures for everybody: whoever already does, or else the lowest ID. */
   #leader() {
-    const here = [...this.#here()].filter(([, { pilot }]) => !pilot.aboard || pilot.leads);
+    const here = [...this.#here()].filter(([, { pilot, open }]) => pilot.leads || (!pilot.aboard && !open));
     const ids = here.map(([id]) => id);
     const leading = here.filter(([, { pilot }]) => pilot.leads).map(([id]) => id);
     const self = this.phase === 'foot' ? [this.#host.selfId()] : [];

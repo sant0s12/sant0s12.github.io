@@ -1,0 +1,175 @@
+/**
+ * There is no server, so every game checks what the others send. What the rules
+ * don't allow is ignored, and whoever sent it hears why. Allowances fill up over
+ * time and are a bit more generous than the game itself, because messages can be
+ * late or arrive all at once. No DOM and no network.
+ */
+import { supply } from './creations.ts';
+import { BOMB, COLUMNS, PLANETS, SPIT, TILE, deltaX, type RemotePilot, type RemoteZap } from './planets.ts';
+import { SHIP_RADIUS, delta, type RemoteState } from './sim.ts';
+
+/** How much of each thing at once, and how much comes back per second */
+export const LIMITS = {
+  shots: [8, 9],
+  rockets: [4, 0.5],
+  zaps: [12, 7],
+  bombs: [4, 0.5],
+  blocks: [140, 45],
+  hearts: [6, 0.9],
+} as const;
+
+/** Distance to spare, and the most per second. Boosted ships fly 560, and pilots fall 320. */
+const FLYING = [180, 640];
+const WALKING = [90, 400];
+
+/** A shot starts where the player is, give or take what the delay hides. */
+const REACH = { ship: 260, pilot: 110, digging: 420 };
+/** Hits in a row without a scratch, after which somebody seems invincible */
+const TOO_MANY_HITS = 24;
+/** Newcomers may tell what was dug and built before. */
+const HISTORY_TIME = 20_000;
+
+type Kind = keyof typeof LIMITS;
+type Player = {
+  since: number;
+  allowance: Record<Kind, ReturnType<typeof supply>>;
+  ship: RemoteState | null;
+  pilot: RemotePilot | null;
+  unanswered: number;
+  spare: number;
+  movedAt: number;
+};
+
+const near = (planet: number, { x, y }: { x: number; y: number }, reach: number) =>
+  Math.hypot(delta(PLANETS[planet].x, x), delta(PLANETS[planet].y, y)) < PLANETS[planet].radius + SHIP_RADIUS + reach;
+
+export class Referee {
+  #players = new Map<string, Player>();
+
+  #get(id: string, now: number): Player {
+    let player = this.#players.get(id);
+    if (!player) {
+      const allowance = Object.fromEntries(Object.entries(LIMITS).map(([kind, [size, perSecond]]) => [kind, supply(size, perSecond)]));
+      player = { since: now, allowance: allowance as Player['allowance'], ship: null, pilot: null, unanswered: 0, spare: 0, movedAt: now };
+      this.#players.set(id, player);
+    }
+    return player;
+  }
+
+  forget(id: string) {
+    this.#players.delete(id);
+  }
+
+  /** The longer nobody heard from a player, the further they may have come. */
+  #moves(player: Player, distance: number, [most, perSecond]: number[], now: number) {
+    const time = (now - player.movedAt) / 1000;
+    // Late messages come in bursts, so what's saved up only goes away slowly.
+    const saved = Math.min(player.spare, most + Math.max(0, player.spare - most) * Math.max(0, 1 - time * 2));
+    const spare = saved + time * perSecond;
+    if (distance > spare) return false;
+    player.spare = spare - distance;
+    player.movedAt = now;
+    return true;
+  }
+
+  /** `before` are the hearts in the same place: ships and pilots have their own. */
+  #hearts(player: Player, before: number | undefined, hp: number, now: number): string | null {
+    if (before === undefined || hp === before) return null;
+    if (hp < before) {
+      player.unanswered = 0;
+      return null;
+    }
+    // After dying, everyone starts with all hearts.
+    return before === 0 || player.allowance.hearts.take(hp - before, now) ? null : 'heals too fast';
+  }
+
+  /** Every check returns what is wrong, or null if it's fine. */
+  ship(id: string, state: RemoteState, now: number): string | null {
+    const player = this.#get(id, now);
+    const { ship, pilot } = player;
+    const wrong = this.#hearts(player, ship?.hp, state.hp, now);
+    if (wrong) return wrong;
+    if (ship && ship.hp > 0) {
+      const distance = Math.hypot(delta(ship.x, state.x), delta(ship.y, state.y));
+      if (!this.#moves(player, distance, FLYING, now)) return 'flies faster than any ship';
+    } else {
+      if (pilot && !near(pilot.planet, state, REACH.ship + (now - player.movedAt) * 0.6)) return 'takes off from where it is not';
+      player.spare = FLYING[0];
+      player.movedAt = now;
+    }
+    player.ship = state;
+    player.pilot = null;
+    return null;
+  }
+
+  pilot(id: string, state: RemotePilot, now: number): string | null {
+    const player = this.#get(id, now);
+    const { ship, pilot } = player;
+    if (pilot && pilot.planet !== state.planet) return 'changes planets without flying there';
+    if (ship && !near(state.planet, ship, REACH.ship + (now - player.movedAt) * 0.6)) return 'lands on a planet from far away';
+    const wrong = this.#hearts(player, pilot?.hp, state.hp, now);
+    if (wrong) return wrong;
+    if (pilot && pilot.hp > 0 && !pilot.aboard) {
+      const distance = Math.hypot(deltaX(pilot.x, state.x), state.y - pilot.y);
+      if (!this.#moves(player, distance, WALKING, now)) return 'moves faster than any pilot';
+    } else {
+      player.spare = WALKING[0];
+      player.movedAt = now;
+    }
+    player.pilot = state;
+    player.ship = null;
+    return null;
+  }
+
+  shot(id: string, from: { x: number; y: number }, now: number, rocket = false): string | null {
+    const player = this.#get(id, now);
+    const { ship, allowance } = player;
+    if (!ship) return 'shoots before saying where it is';
+    if (ship.hp === 0) return 'shoots while it is shot down';
+    if (Math.hypot(delta(ship.x, from.x), delta(ship.y, from.y)) > REACH.ship) return 'shoots from where it is not';
+    if (!allowance[rocket ? 'rockets' : 'shots'].take(1, now)) return rocket ? 'launches too many rockets' : 'shoots too fast';
+    return this.#untouchable(player);
+  }
+
+  /** `leads`: this player moves the creatures, so their shots come from there too. */
+  zap(id: string, zap: RemoteZap, leads: boolean, now: number): string | null {
+    const player = this.#get(id, now);
+    if (zap.kind === SPIT) return leads ? null : 'shoots for creatures it does not move';
+    const wrong = this.#near(player, zap, REACH.pilot, 'shoots');
+    if (wrong) return wrong;
+    if (!player.allowance[zap.kind === BOMB ? 'bombs' : 'zaps'].take(1, now)) return zap.kind === BOMB ? 'throws too many bombs' : 'shoots too fast';
+    return this.#untouchable(player);
+  }
+
+  #near({ pilot }: Player, at: { planet: number; x: number; y: number }, reach: number, does: string): string | null {
+    if (!pilot || pilot.planet !== at.planet) return `${does} on a planet where it is not`;
+    if (pilot.hp === 0 || pilot.aboard) return `${does} while it can't`;
+    return Math.hypot(deltaX(pilot.x, at.x), pilot.y - at.y) > reach ? `${does} from where it is not` : null;
+  }
+
+  /** `blocks` are the indexes of the blocks that break. */
+  dig(id: string, planet: number, blocks: number[], now: number): string | null {
+    const player = this.#get(id, now);
+    for (const index of blocks) {
+      const at = { planet, x: (index % COLUMNS) * TILE, y: Math.floor(index / COLUMNS) * TILE };
+      const wrong = this.#near(player, at, REACH.digging, 'digs');
+      // The last shots may still fly while their owner dies.
+      if (wrong && !wrong.endsWith("can't")) return wrong;
+    }
+    return player.allowance.blocks.take(blocks.length, now) ? null : 'digs too fast';
+  }
+
+  /** Whether this player may still tell what happened before we came */
+  history(id: string, now: number) {
+    return now - this.#get(id, now).since < HISTORY_TIME;
+  }
+
+  /** We saw a clear hit. Whoever never loses a heart can't take any either. */
+  hit(id: string, now: number) {
+    this.#get(id, now).unanswered += 1;
+  }
+
+  #untouchable({ unanswered }: Player) {
+    return unanswered >= TOO_MANY_HITS ? 'never loses a heart' : null;
+  }
+}

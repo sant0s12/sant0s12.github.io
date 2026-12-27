@@ -23,13 +23,15 @@ export function useRelays(from: Source) {
   source = from;
 }
 
+type Handler = (content: string, event: unknown) => void;
+
 export class Relay {
   /** Average time until the relay confirms a message. */
   delay = Infinity;
   #name: string;
   #url: string;
   #socket: WebSocket | null = null;
-  #listeners = new Map<string, { kind: number; handler: (content: string) => void }>();
+  #listeners = new Map<string, { kind: number; handler: Handler }>();
   #sentAt = new Map<string, number>();
   #pausedUntil = 0;
   #confirmed = false;
@@ -44,7 +46,7 @@ export class Relay {
     return this.#socket !== null && Date.now() >= this.#pausedUntil;
   }
 
-  listen(topic: string, kind: number, handler: (content: string) => void) {
+  listen(topic: string, kind: number, handler: Handler) {
     this.#listeners.set(topic, { kind, handler });
     this.#follow();
     this.#subscribe(topic);
@@ -81,7 +83,8 @@ export class Relay {
 
   #subscribe(topic: string) {
     const { kind } = this.#listeners.get(topic)!;
-    this.#send(['REQ', topic, { kinds: [kind], '#x': [topic] }]);
+    // Some relays keep messages for a while that nobody asked them to keep.
+    this.#send(['REQ', topic, { kinds: [kind], '#x': [topic], since: Math.floor(Date.now() / 1000) - 5 }]);
   }
 
   #onMessage = ({ data }: MessageEvent) => {
@@ -93,7 +96,7 @@ export class Relay {
     }
     if (!Array.isArray(message)) return;
     const [type, id, body, reason] = message;
-    if (type === 'EVENT' && typeof body?.content === 'string') this.#listeners.get(id)?.handler(body.content);
+    if (type === 'EVENT' && typeof body?.content === 'string') this.#listeners.get(id)?.handler(body.content, body);
     if (type === 'CLOSED' && this.#listeners.has(id)) this.#pause(`stopped listening: ${body}`);
     if (type !== 'OK' || !this.#sentAt.has(id)) return;
     const delay = Date.now() - this.#sentAt.get(id)!;

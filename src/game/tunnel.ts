@@ -47,6 +47,9 @@ let openTunnels = 0;
 /** Time between updates. Grows with the number of tunnels, so the relays never notice more players. */
 export const tunnelInterval = () => BUNDLE_EVERY * Math.max(1, openTunnels);
 
+/** Somebody else sends through the same relays, or stopped to. */
+export const shareRelays = (starts: boolean) => void (openTunnels += starts ? 1 : -1);
+
 export type TunnelKey = { privateKey: CryptoKey; publicKey: string };
 
 /** One key pair per visit. The public half travels inside the signed handshake. */
