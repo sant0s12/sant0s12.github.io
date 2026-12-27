@@ -17,6 +17,8 @@ type Handlers = {
   death(id: string, killer: string): void;
   chat(id: string, text: string): void;
   /** How many players we have found but not reached yet. */
+  /** Round trip in milliseconds. */
+  latency(id: string, ms: number): void;
   attempts(count: number): void;
   error(error: RoomError): void;
 };
@@ -86,6 +88,7 @@ export async function connect(name: string, on: Handlers) {
   room.onPeerJoin(({ peerId, userId }) => {
     // Trystero has already checked that the peer owns the key behind userId.
     on.join(peerId, hostId !== '' && userId === hostId, isRelayed(peerId));
+    void measure(peerId);
     names.send(name, { target: peerId }).catch(ignore);
   });
   room.onPeerLeave(({ peerId }) => {
@@ -109,6 +112,14 @@ export async function connect(name: string, on: Handlers) {
     states.send(state, { target: relayed }).catch(ignore);
   };
 
+  /** Round trip to every player. Slow enough not to bother the relays. */
+  const measure = (peerId: string) =>
+    room
+      .ping(peerId)
+      .then((ms) => on.latency(peerId, ms))
+      .catch(ignore);
+  const measuring = setInterval(() => Object.keys(room.getPeers()).forEach(measure), 4000);
+
   const { peerId: selfId } = await room.getSelf();
 
   return {
@@ -118,7 +129,10 @@ export async function connect(name: string, on: Handlers) {
     sendShot: (x: number, y: number, angle: number) => void shots.send([x, y, angle]).catch(ignore),
     sendDeath: (killer: string) => void deaths.send(killer).catch(ignore),
     sendChat: (text: string) => void chats.send(text).catch(ignore),
-    leave: () => void room.leave().catch(ignore),
+    leave: () => {
+      clearInterval(measuring);
+      room.leave().catch(ignore);
+    },
   };
 }
 
