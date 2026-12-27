@@ -15,6 +15,8 @@ const BUNDLE_EVERY = 130;
 const HELLO_EVERY = 700;
 /** How often a bundle goes to every relay, to notice which ones work. */
 const PROBE_EVERY = 5000;
+/** The other player may start later, after trying longer to connect directly. */
+const CONNECT_LIMIT = 25_000;
 const HEARD_RECENTLY = 12_000;
 /** Relays this much slower than the fastest one are only used if there's nothing better. */
 const SLOWER_BY = 250;
@@ -171,6 +173,7 @@ export class Tunnel {
   #theyHear = 0;
   #lastProbe = 0;
   #lastHeard = 0;
+  #started = Date.now();
   #lastBundle = 0;
   #ticker: ReturnType<typeof setInterval> | undefined;
   #signingKey = utils.randomSecretKey();
@@ -181,7 +184,6 @@ export class Tunnel {
 
   constructor(options: Options) {
     this.#options = options;
-    openTunnels += 1;
     this.#start().catch(() => this.close());
   }
 
@@ -201,7 +203,7 @@ export class Tunnel {
     if (this.readyState === 'closed') return;
     const wasOpen = this.readyState === 'open';
     this.readyState = 'closed';
-    openTunnels -= 1;
+    if (wasOpen) openTunnels -= 1;
     clearInterval(this.#ticker);
     removeEventListener('pagehide', this.#onPageHide);
     this.#sorter.stop();
@@ -279,8 +281,10 @@ export class Tunnel {
   #tick() {
     const now = Date.now();
     if (this.readyState === 'open' && now - this.#lastHeard > SILENCE_LIMIT) return this.close();
+    if (this.readyState === 'connecting' && now - this.#started > CONNECT_LIMIT) return this.close();
     if (!this.#relays.size) return;
-    const probe = now - this.#lastProbe >= (this.readyState === 'open' ? PROBE_EVERY : HELLO_EVERY);
+    // Players often try several connections at once. The spare ones go quiet once one works.
+    const probe = now - this.#lastProbe >= (openTunnels > 0 ? PROBE_EVERY : HELLO_EVERY);
     if (!probe && (!this.#queue.length || now - this.#lastBundle < tunnelInterval())) return;
     this.#lastBundle = now;
     if (probe) this.#lastProbe = now;
@@ -357,6 +361,7 @@ export class Tunnel {
     this.#theyHear = heard;
     if (this.readyState === 'connecting' && heard) {
       this.readyState = 'open';
+      openTunnels += 1;
       this.#options.onOpen(this);
     }
     for (const message of messages) this.onmessage?.({ data: message.buffer });

@@ -31,6 +31,8 @@ try {
 // https://astro.build/config
 export default defineConfig({
   site: process.env.SITE_URL,
+  // Set to /staging for the test version, see .github/workflows/deploy.yml
+  base: process.env.BASE_PATH || '/',
   experimental: {
     contentIntellisense: true,
   },

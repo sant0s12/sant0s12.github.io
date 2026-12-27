@@ -1,4 +1,4 @@
-import { alertOwner, connect, getHostKey, setHostKey, type Connection } from './net';
+import { alertOwner, connect, relayOnly, getHostKey, setHostKey, type Connection } from './net';
 import { checkNetwork } from './punch';
 import {
   MAX_HP,
@@ -52,6 +52,8 @@ let session = 0; // increases on every start and leave, to drop late async resul
 let selfId = 'me';
 let selfName = '';
 let ship = spawnShip();
+/** Only practice has a bot. */
+let practising = false;
 let bot: Ship | null = null;
 let botKills = 0;
 let bullets: Bullet[] = [];
@@ -152,6 +154,7 @@ async function start(online: boolean) {
   localStorage.setItem('play-name', cleanText(nameInput.value, 20));
   selfId = 'me';
   ship = spawnShip();
+  practising = !online;
   bot = null;
   botKills = 0;
   bullets = [];
@@ -179,7 +182,8 @@ async function start(online: boolean) {
       join(id, isHost, relayed) {
         if (!active()) return;
         if (relayed) {
-          addLine("Your networks block a direct connection, so this runs over public relays, encrypted. Expect some lag.");
+          const why = relayOnly ? 'Direct connections are off for testing' : 'Your networks block a direct connection';
+          addLine(`${why}, so this runs over public relays, encrypted. Expect some lag.`);
         }
         players.set(id, { name: 'Someone', isHost, relayed, latency: null, hue: hueOf(id), state: null, seen: 0 });
         notifyHiddenTab();
@@ -227,7 +231,7 @@ async function start(online: boolean) {
       },
       error(error) {
         if (!active()) return;
-        if (error.code === 'room-full') addLine('The arena is full right now. You can still fight the bot.');
+        if (error.code === 'room-full') addLine('The arena is full right now. You can still practice offline.');
         if (error.code === 'relay-failed') addLine("Can't reach the matchmaking relays. Trying again.");
         if (error.code === 'peer-connect-failed' && !peerProblemShown) {
           peerProblemShown = true;
@@ -248,7 +252,9 @@ async function start(online: boolean) {
     void reportNetwork(active);
   } catch (error) {
     console.error(error);
-    if (session === current) statusText.textContent = "Couldn't go online. You can still fight the bot";
+    if (session !== current) return;
+    statusText.textContent = 'Offline';
+    addLine("Couldn't go online. You can still practice offline.");
   }
 }
 
@@ -402,10 +408,7 @@ function shoot(bullet: Bullet | null) {
 }
 
 function update(dt: number, now: number) {
-  const here = [...players.values()].filter((player) => isHere(player, now));
-
-  if (here.length) bot = null;
-  else if (!bot) {
+  if (practising && !bot) {
     bot = spawnShip();
     // Start within view, but not on top of the player.
     bot.x = wrap(ship.x + 380);
