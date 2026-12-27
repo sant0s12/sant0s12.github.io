@@ -5,7 +5,7 @@ import { damageOf, type Pickup } from './sim';
 type Palette = Record<string, string>;
 type Sprite = { rows: string[]; palette: Palette };
 
-const OUTLINE = '#14101f';
+export const OUTLINE = '#14101f';
 
 const metal: Palette = { G: '#d5dae6', g: '#8d95ab', k: '#555b73', W: '#e9fbff', w: '#7fd8f2', v: '#3b8fc0' };
 
@@ -53,7 +53,7 @@ const tinted = (rows: string[], tint: Tint): Sprite => ({
   palette: { ...metal, a: tint.light, b: tint.base, c: tint.dark },
 });
 
-function makeCanvas(width: number, height: number) {
+export function makeCanvas(width: number, height: number) {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -231,6 +231,11 @@ const emptyHeart: Palette = { r: '#3a3450', p: '#4a4364', d: '#2b2640' };
 export const putHeart = (ctx: Ctx, x: number, y: number, full: boolean) =>
   put(ctx, `heart ${full}`, () => ({ rows: HEART, palette: full ? fullHeart : emptyHeart }), x, y);
 
+/** A sprite that never turns, but can face left. */
+export function putSprite(ctx: Ctx, key: string, rows: string[], palette: Palette, x: number, y: number, facing = 1) {
+  put(ctx, `${key} ${facing}`, () => ({ rows: facing < 0 ? rows.map((row) => [...row].reverse().join('')) : rows, palette }), x, y);
+}
+
 /** An inventory slot. */
 export function putSlot(ctx: Ctx, x: number, y: number, size: number) {
   ctx.fillStyle = OUTLINE;
@@ -268,14 +273,14 @@ const SKY = ['#0b0a22', '#110f30', '#1a1642', '#251e55', '#332767', '#453177', '
 /** Even rows and columns of a small pattern, to blend two colors without new ones. */
 const DITHER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
-export function paintSky(width: number, height: number) {
+export function paintSky(width: number, height: number, colors = SKY) {
   const { canvas, ctx } = makeCanvas(width, height);
   for (let y = 0; y < height; y++) {
-    const shade = (y / height) * (SKY.length - 1);
+    const shade = (y / height) * (colors.length - 1);
     const index = Math.floor(shade);
-    ctx.fillStyle = SKY[index];
+    ctx.fillStyle = colors[index];
     ctx.fillRect(0, y, width, 1);
-    ctx.fillStyle = SKY[index + 1] ?? SKY[index];
+    ctx.fillStyle = colors[index + 1] ?? colors[index];
     for (let x = 0; x < width; x++) {
       if (shade - index > (DITHER[(y % 4) * 4 + (x % 4)] + 0.5) / 16) ctx.fillRect(x, y, 1, 1);
     }
@@ -284,7 +289,7 @@ export function paintSky(width: number, height: number) {
 }
 
 /** Repeatable random numbers, so the scenery looks the same on every visit. */
-function seeded(seed: number) {
+export function seeded(seed: number) {
   return () => {
     seed = (seed + 0x6d2b79f5) | 0;
     let n = Math.imul(seed ^ (seed >>> 15), 1 | seed);
@@ -384,7 +389,7 @@ const PLANETS = [
   { colors: ['#b9d0ff', '#7f9ae6', '#5564b8', '#383d80'], ring: '#c9c0ea' },
 ];
 
-function paintPlanet(kind: number, radius: number, haze: number) {
+export function paintPlanet(kind: number, radius: number, haze: number) {
   const { colors, ring } = PLANETS[kind % PLANETS.length];
   const size = radius * 4 + 2;
   const layer = makeCanvas(size, size);
@@ -449,7 +454,6 @@ function makeScenery() {
   return {
     stars: spread(420, () => ({ color: ['#fff', '#cfd3ff', '#8f8fce', '#8f8fce'][Math.floor(random() * 4)], big: random() < 0.07 })),
     moon: paintMoon(),
-    planets: scatter(2, (i) => paintPlanet(i, 12 + Math.floor(random() * 12), 0.3)),
     far: scatter(6, (i) => paintAsteroid(i + 100, 4 + random() * 7, 0.6)),
     near: scatter(4, (i) => paintAsteroid(i + 200, 9 + random() * 13, 0.4)),
   };
@@ -462,7 +466,7 @@ const mod = (n: number) => ((n % PERIOD) + PERIOD) % PERIOD;
 /** `cameraX` and `cameraY` are in pixels and don't wrap. */
 export function putScenery(ctx: Ctx, width: number, height: number, cameraX: number, cameraY: number, now: number) {
   scenery ??= makeScenery();
-  const { stars, moon, planets, far, near } = scenery;
+  const { stars, moon, far, near } = scenery;
   for (const { x, y, item } of stars) {
     const sx = Math.round(mod(x - cameraX * 0.08));
     const sy = Math.round(mod(y - cameraY * 0.08));
@@ -475,7 +479,7 @@ export function putScenery(ctx: Ctx, width: number, height: number, cameraX: num
     }
   }
   ctx.drawImage(moon, Math.round(width * 0.72), Math.round(height * 0.14));
-  for (const [layer, speed] of [[planets, 0.12], [far, 0.22], [near, 0.45]] as const) {
+  for (const [layer, speed] of [[far, 0.22], [near, 0.45]] as const) {
     for (const { x, y, item } of layer) {
       const sx = Math.round(mod(x - cameraX * speed)) - MARGIN;
       const sy = Math.round(mod(y - cameraY * speed)) - MARGIN;

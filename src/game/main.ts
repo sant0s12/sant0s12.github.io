@@ -1,7 +1,10 @@
 import { diagnostics } from './relays';
 import { alertOwner, connect, relayOnly, getHostKey, setHostKey, type Connection } from './net';
 import { checkNetwork } from './punch';
+import { MOBS, PLANETS, wrapX, type RemotePilot } from './planets';
+import { SHOP, Surface, type FootInput, type Other } from './surface';
 import {
+  paintPlanet,
   paintSky,
   putArrow,
   putBar,
@@ -53,7 +56,7 @@ import {
   type Ship,
 } from './sim';
 
-type Player = { name: string; isHost: boolean; relayed: boolean; latency: number | null; hue: number; state: RemoteState | null; seen: number };
+type Player = { name: string; isHost: boolean; relayed: boolean; latency: number | null; hue: number; state: RemoteState | null; pilot: RemotePilot | null; seen: number };
 type Spark = { x: number; y: number; vx: number; vy: number; life: number; smoke?: boolean };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -73,6 +76,9 @@ const chatForm = $<HTMLFormElement>('chat-form');
 const chatInput = $<HTMLInputElement>('chat-input');
 const fireButton = $('fire');
 const rocketButton = $('rocket');
+const actionButton = $('action');
+const shopButton = $('shop-open');
+const shopPanel = $('shop');
 
 const BOT = 'bot';
 const SEND_INTERVAL = 1000 / 20;
@@ -95,7 +101,7 @@ let rockets: Rocket[] = [];
 let carried = 0;
 let launched = 0;
 let botRocketIn = 0;
-const hintsShown = new Set<Pickup | 'wing' | 'engine'>();
+const hintsShown = new Set<string>();
 /** `wait` is the time until the crate shows up at its new spot. */
 let crates: { round: number; wait: number }[] = [];
 let players = new Map<string, Player>();
@@ -141,6 +147,11 @@ function notifyHiddenTab() {
 const nameOf = (id: string) =>
   id === selfId ? selfName : id === BOT ? 'Bot' : (players.get(id)?.name ?? 'Someone');
 
+/** On planets, creatures and lava kill too. */
+const describeKiller = (by: string) =>
+  by === 'lava' ? 'Lava' : by.startsWith('mob:') ? (MOBS[Number(by.slice(4))]?.name ?? 'something') : nameOf(by);
+const capitalize = (text: string) => text[0].toUpperCase() + text.slice(1);
+
 function hideRoute() {
   routeBox.hidden = true;
   routePill.setAttribute('aria-expanded', 'false');
@@ -179,16 +190,18 @@ if (new URLSearchParams(location.search).has('debug')) {
   };
 }
 
+/** In space, and still sending */
 const isHere = (player: Player, now: number) => player.state !== null && now - player.seen < AWAY_AFTER;
+const isLanded = (player: Player, now: number) => player.pilot !== null && now - player.seen < AWAY_AFTER;
 
 function updateHud(now: number) {
   const rows = [{ name: 'You', kills: ship.kills }];
   if (bot) rows.push({ name: 'Bot', kills: botKills });
   let here = 0;
   for (const player of players.values()) {
-    const present = isHere(player, now);
+    const present = isHere(player, now) || isLanded(player, now);
     if (present) here += 1;
-    rows.push({ name: player.name + (present ? '' : ' (away)'), kills: player.state?.kills ?? 0 });
+    rows.push({ name: player.name + (present ? '' : ' (away)'), kills: (player.state ?? player.pilot)?.kills ?? 0 });
   }
   showRoute();
   scores.textContent = rows
@@ -212,6 +225,7 @@ async function start(online: boolean) {
   localStorage.setItem('play-name', cleanText(nameInput.value, 20));
   selfId = 'me';
   ship = spawnShip();
+  surface.reset();
   practising = !online;
   bot = null;
   botKills = 0;
@@ -249,7 +263,7 @@ async function start(online: boolean) {
           const why = relayOnly ? 'Direct connections are off for testing' : 'Your networks block a direct connection';
           addLine(`${why}, so this runs over public relays, encrypted. Expect some lag.`);
         }
-        players.set(id, { name: 'Someone', isHost, relayed, latency: null, hue: hueOf(id), state: null, seen: 0 });
+        players.set(id, { name: 'Someone', isHost, relayed, latency: null, hue: hueOf(id), state: null, pilot: null, seen: 0 });
         notifyHiddenTab();
       },
       leave(id) {
@@ -268,6 +282,7 @@ async function start(online: boolean) {
         const player = players.get(id);
         if (!active() || !player) return;
         player.state = state;
+        player.pilot = null;
         player.seen = performance.now();
       },
       shot(id, shot) {
@@ -277,8 +292,9 @@ async function start(online: boolean) {
         const player = players.get(id);
         if (!active() || !player) return;
         if (player.state) explode(player.state.x, player.state.y);
+        if (player.pilot) surface.fell(player.pilot);
         if (killer === selfId) ship.kills += 1;
-        addLine(`${nameOf(killer)} shot down ${player.name}`);
+        addLine(`${capitalize(describeKiller(killer))} ${player.pilot ? 'killed' : 'shot down'} ${player.name}`);
       },
       chat(id, text) {
         const player = players.get(id);
@@ -304,6 +320,29 @@ async function start(online: boolean) {
           // One round ahead means somebody just took it.
           crates[i] = { round, wait: round === crates[i].round + 1 ? CRATE_DELAY : 0 };
         });
+      },
+      pilot(id, pilot) {
+        const player = players.get(id);
+        if (!active() || !player) return;
+        if (player.pilot?.planet !== pilot.planet) {
+          addLine(`${player.name} is landing on ${PLANETS[pilot.planet].name}`);
+        }
+        player.pilot = pilot;
+        player.state = null;
+        player.seen = performance.now();
+      },
+      zap(id, zap) {
+        if (active() && players.has(id)) surface.zap(id, zap);
+      },
+      dug(planet, blocks) {
+        if (active()) surface.dug(planet, blocks);
+      },
+      allDug: () => surface.changes(),
+      mobs(id, planet, mobs) {
+        if (active()) surface.mobs(id, planet, mobs);
+      },
+      mobEnd(id, { planet, id: mob, type, x, y }) {
+        if (active()) surface.mobEnd(id, planet, mob, type, x, y);
       },
       crateRounds: () => crates.map((crate) => crate.round),
       latency(id, ms) {
@@ -364,6 +403,7 @@ function leave() {
   scores.textContent = '';
   hideRoute();
   releaseControls();
+  shopPanel.hidden = actionButton.hidden = shopButton.hidden = rocketButton.hidden = true;
   resize();
   draw(performance.now());
 }
@@ -371,6 +411,8 @@ function leave() {
 // ── Controls ────────────────────────────────────────────────────────────────
 
 const keys = new Set<string>();
+/** Only used on planets, to aim. `until` is when it stops to, so the keyboard takes over again. */
+const mouse = { x: 0, y: 0, down: false, until: 0 };
 const stick = { pointer: -1, startX: 0, startY: 0, x: 0, y: 0 };
 let firePointer = -1;
 const STICK_RADIUS = 52;
@@ -379,6 +421,7 @@ function releaseControls() {
   keys.clear();
   stick.pointer = -1;
   firePointer = -1;
+  mouse.down = false;
   fireButton.classList.remove('pressed');
 }
 
@@ -403,7 +446,31 @@ function controls(): Controls {
   return result;
 }
 
-const GAME_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyD']);
+/** The same controls, for a pilot on foot */
+function footControls(now: number): FootInput {
+  const { turn, thrust, fire } = controls();
+  const down = keys.has('ArrowDown') || keys.has('KeyS');
+  const onArt = ratio / pixel;
+  const result: FootInput = {
+    move: turn,
+    up: thrust > 0,
+    fire: fire || mouse.down,
+    aim: turn || down || thrust ? Math.atan2(down ? 1 : thrust && !turn ? -1 : 0, turn) : null,
+    mouse: mouse.down || now < mouse.until ? { x: mouse.x * onArt, y: mouse.y * onArt } : null,
+  };
+  if (stick.pointer === -1) return result;
+  const dx = (stick.x - stick.startX) / STICK_RADIUS;
+  const dy = (stick.y - stick.startY) / STICK_RADIUS;
+  if (Math.hypot(dx, dy) < 0.25) return { ...result, move: 0, up: false };
+  return {
+    ...result,
+    move: Math.abs(dx) < 0.25 ? 0 : Math.max(-1, Math.min(1, dx * 1.3)),
+    up: dy < -0.45,
+    aim: Math.atan2(dy, dx),
+  };
+}
+
+const GAME_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyD', 'KeyS']);
 
 addEventListener('keydown', (event) => {
   if (!playing || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -421,6 +488,12 @@ addEventListener('keydown', (event) => {
   } else if (event.code === 'KeyE' && !event.repeat) {
     event.preventDefault();
     launchRocket();
+  } else if (event.code === 'KeyF' && !event.repeat) {
+    event.preventDefault();
+    act();
+  } else if (event.code === 'KeyQ' && !event.repeat) {
+    event.preventDefault();
+    toggleShop();
   }
 });
 // Phones can't hover, so a tap shows the latency too.
@@ -434,9 +507,23 @@ addEventListener('keyup', (event) => keys.delete(event.code));
 addEventListener('blur', releaseControls);
 chatInput.addEventListener('focus', releaseControls);
 
+const onControl = (event: Event) => event.target instanceof Element && event.target.closest('button, form, #shop') !== null;
+const moveMouse = (event: PointerEvent) => {
+  const box = stage.getBoundingClientRect();
+  mouse.x = event.clientX - box.left;
+  mouse.y = event.clientY - box.top;
+  mouse.until = performance.now() + 2500;
+};
 stage.addEventListener('pointerdown', (event) => {
-  if (!playing || event.pointerType === 'mouse' || stick.pointer !== -1) return;
-  if (event.target === fireButton || event.target === rocketButton) return;
+  if (!playing || onControl(event)) return;
+  if (event.pointerType === 'mouse') {
+    if (!surface.active || event.button !== 0) return;
+    moveMouse(event);
+    mouse.down = true;
+    stage.setPointerCapture(event.pointerId);
+    return;
+  }
+  if (stick.pointer !== -1) return;
   event.preventDefault();
   chatInput.blur(); // closes the on-screen keyboard
   const box = stage.getBoundingClientRect();
@@ -446,12 +533,14 @@ stage.addEventListener('pointerdown', (event) => {
   stick.startY = stick.y = event.clientY - box.top;
 });
 stage.addEventListener('pointermove', (event) => {
+  if (event.pointerType === 'mouse') moveMouse(event);
   if (event.pointerId !== stick.pointer) return;
   const box = stage.getBoundingClientRect();
   stick.x = event.clientX - box.left;
   stick.y = event.clientY - box.top;
 });
 const releaseStick = (event: PointerEvent) => {
+  if (event.pointerType === 'mouse') mouse.down = false;
   if (event.pointerId === stick.pointer) stick.pointer = -1;
 };
 stage.addEventListener('pointerup', releaseStick);
@@ -474,8 +563,24 @@ rocketButton.addEventListener('pointerdown', (event) => {
   event.preventDefault();
   launchRocket();
 });
+actionButton.addEventListener('click', () => act());
+shopButton.addEventListener('click', () => toggleShop());
+for (const item of SHOP) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.item = item.id;
+  const about = document.createElement('small');
+  about.textContent = item.about;
+  const cost = document.createElement('span');
+  button.append(item.name, cost, about);
+  button.addEventListener('click', () => {
+    surface.buy(item.id);
+    updateShop();
+  });
+  shopPanel.append(button);
+}
 // iOS ignores touch-action for some gestures and long presses.
-stage.addEventListener('touchstart', (event) => playing && event.preventDefault(), { passive: false });
+stage.addEventListener('touchstart', (event) => playing && !onControl(event) && event.preventDefault(), { passive: false });
 stage.addEventListener('contextmenu', (event) => playing && event.preventDefault());
 
 // ── Simulation ──────────────────────────────────────────────────────────────
@@ -501,7 +606,7 @@ function shoot(bullet: Bullet | null) {
 
 /** Ships that can be chased, by ID. */
 function shipAt(id: string, now: number): { x: number; y: number } | null {
-  if (id === selfId || id === 'me') return ship.respawn <= 0 ? ship : null;
+  if (id === selfId || id === 'me') return !surface.active && ship.respawn <= 0 ? ship : null;
   if (id === BOT) return bot && bot.respawn <= 0 ? bot : null;
   const player = players.get(id);
   return player && isHere(player, now) && player.state!.hp > 0 ? remotePosition(player, now) : null;
@@ -509,6 +614,10 @@ function shipAt(id: string, now: number): { x: number; y: number } | null {
 
 function launchRocket() {
   if (!playing || carried === 0 || ship.respawn > 0) return;
+  if (surface.active) {
+    if (surface.bomb()) carried -= 1;
+    return;
+  }
   carried -= 1;
   ship.shield = 0;
   const now = performance.now();
@@ -574,6 +683,111 @@ function damageBot(amount: number, from: Flying) {
   addLine('You shot down the bot');
 }
 
+/** The planet below the ship, or -1 */
+const planetBelow = () =>
+  ship.respawn > 0 ? -1 : PLANETS.findIndex(({ x, y, radius }) => touches(ship, { x, y }, radius + SHIP_RADIUS));
+
+const surface = new Surface({
+  selfId: () => selfId,
+  tint: () => OWN,
+  ship: () => ship,
+  connection: () => connection,
+  others() {
+    const now = performance.now();
+    const found = new Map<string, Other>();
+    for (const [id, player] of players) {
+      if (!isLanded(player, now)) continue;
+      const pilot = player.pilot!;
+      const age = Math.min(0.2, (now - player.seen) / 1000);
+      const y = pilot.y + (pilot.grounded ? 0 : pilot.vy * age);
+      found.set(id, { name: player.name, tint: tintOf(player.hue), pilot: { ...pilot, x: wrapX(pilot.x + pilot.vx * age), y } });
+    }
+    return found;
+  },
+  practising: () => practising,
+  say: (text) => addLine(text),
+  hint(key, text) {
+    if (hintsShown.has(key)) return;
+    hintsShown.add(key);
+    addLine(text);
+  },
+  label: (text, x, y, size, color) => void labels.push({ text, x, y, size, color }),
+  addRocket() {
+    if (carried >= MAX_ROCKETS) return false;
+    carried += 1;
+    return true;
+  },
+  botDied() {
+    ship.kills += 1;
+    addLine('You killed the bot');
+  },
+  died(by) {
+    if (by === BOT) botKills += 1;
+    connection?.sendDeath(by);
+    addLine(`${capitalize(describeKiller(by))} killed you`);
+  },
+  takeOff(planet) {
+    // Leaves upwards, with a shield for the first moments
+    const { x, y, radius } = PLANETS[planet];
+    const { kills, hp, weakSide } = ship;
+    const speed = 160;
+    ship = { ...spawnShip(kills), hp, weakSide, x, y: wrap(y - radius - 40), vx: 0, vy: -speed, angle: -Math.PI / 2 };
+    lastFrame = performance.now();
+  },
+});
+
+/** Lands or takes off. */
+function act() {
+  if (!playing) return;
+  if (surface.active) return surface.leave();
+  const planet = planetBelow();
+  if (planet < 0) return;
+  // Nothing can follow us down there.
+  for (const rocket of rockets) if (rocket.target === selfId) connection?.sendRocketEnd(rocket.owner, rocket.id, false);
+  rockets = [];
+  bullets = [];
+  sparks = [];
+  bot = null;
+  hintsShown.add('land');
+  surface.land(planet);
+}
+
+function toggleShop() {
+  if (shopPanel.hidden && !surface.atShip) return;
+  shopPanel.hidden = !shopPanel.hidden;
+  updateShop();
+}
+
+function updateShop() {
+  if (shopPanel.hidden) return;
+  for (const button of shopPanel.querySelectorAll('button')) {
+    const item = SHOP.find(({ id }) => id === button.dataset.item)!;
+    const owned = item.once && surface.upgrades.has(item.id);
+    const useless = (item.id === 'repair' && ship.hp >= MAX_HP) || (item.id === 'rocket' && carried >= MAX_ROCKETS);
+    button.disabled = owned || useless || surface.crystals < item.cost;
+    button.querySelector('span')!.textContent = owned ? 'Owned' : useless ? 'Full' : `${item.cost} ◆`;
+  }
+}
+
+function updateButtons() {
+  const set = (button: HTMLElement, text: string) => {
+    button.hidden = !text;
+    if (text && button.textContent !== text) button.textContent = text;
+  };
+  const below = surface.active ? -1 : planetBelow();
+  set(actionButton, surface.atShip ? 'Take off' : below >= 0 ? `Land on ${PLANETS[below].name}` : '');
+  set(shopButton, surface.atShip ? 'Workshop' : '');
+  if (!surface.atShip) shopPanel.hidden = true;
+  updateShop();
+  const weapon = surface.active ? 'Bomb' : 'Rocket';
+  set(rocketButton, carried === 0 ? '' : carried > 1 ? `${weapon} ×${carried}` : weapon);
+  if (below >= 0 && !hintsShown.has('land')) {
+    hintsShown.add('land');
+    const touch = matchMedia('(pointer: coarse)').matches;
+    addLine(`You can land here. ${touch ? 'Tap Land' : 'Press F'} to explore ${PLANETS[below].name} on foot.`);
+  }
+}
+
 function updateCrates(dt: number) {
   crates.forEach((crate, i) => {
     if (crate.wait > 0) {
@@ -581,7 +795,7 @@ function updateCrates(dt: number) {
       return;
     }
     const pickup = pickupOf(i);
-    if (ship.respawn > 0) return;
+    if (ship.respawn > 0 || surface.active) return;
     // Leave it for somebody who can use it.
     if (pickup === 'rocket' && carried >= MAX_ROCKETS) return;
     if (pickup === 'health' && ship.hp >= MAX_HP) return;
@@ -649,6 +863,27 @@ function smoke(at: Flying, look: Pick<Ship, 'hp' | 'angle' | 'weakSide'>, dt: nu
 }
 
 function update(dt: number, now: number) {
+  if (surface.active) {
+    surface.update(dt, now, footControls(now));
+    updateCrates(dt);
+    bullets = [];
+    rockets = [];
+  } else {
+    updateSpace(dt, now);
+  }
+  if (connection && now - lastSend >= SEND_INTERVAL) {
+    lastSend = now;
+    if (surface.active) connection.sendPilot(surface.state(ship.kills));
+    else connection.sendState(packState(ship, surface.golden));
+  }
+  if (now - lastHud > 250) {
+    lastHud = now;
+    updateHud(now);
+  }
+  updateButtons();
+}
+
+function updateSpace(dt: number, now: number) {
   if (practising && !bot) {
     bot = spawnShip();
     // Start within view, but not on top of the player.
@@ -663,6 +898,7 @@ function update(dt: number, now: number) {
     const bullet = stepShip(ship, controls(), dt, selfId);
     shoot(bullet);
     if (bullet) connection?.sendShot(ship.x, ship.y, ship.angle);
+    if (bullet && surface.upgrades.has('rapid')) ship.cooldown *= 0.6;
   }
 
   if (bot) {
@@ -720,17 +956,6 @@ function update(dt: number, now: number) {
     spark.life -= dt;
   }
   sparks = sparks.filter((spark) => spark.life > 0);
-
-  if (connection && now - lastSend >= SEND_INTERVAL) {
-    lastSend = now;
-    connection.sendState(packState(ship));
-  }
-  if (now - lastHud > 250) {
-    lastHud = now;
-    updateHud(now);
-  }
-  rocketButton.hidden = carried === 0;
-  rocketButton.textContent = carried > 1 ? `Rocket ×${carried}` : 'Rocket';
 }
 
 function frame(now: number) {
@@ -750,11 +975,14 @@ const FONT = '"Jersey 15", "Geist Sans", sans-serif';
 const OWN = tintOf(160, 70);
 const GRAY = tintOf(225, 12);
 const DANGER = tintOf(355, 85);
+const GOLD = tintOf(46, 90);
+const PALE = tintOf(225, 40);
 
 /** Everything is drawn here first, then enlarged without smoothing. */
 const art = document.createElement('canvas');
 const pen = art.getContext('2d')!;
 let sky: HTMLCanvasElement | null = null;
+let planetImages: HTMLCanvasElement[] = [];
 let ratio = 1; // device pixels per CSS pixel
 let pixel = 2; // device pixels per pixel of the art
 let scale = 1; // pixels of the art per world unit
@@ -781,6 +1009,7 @@ function resize() {
   art.width = Math.ceil(canvas.width / pixel);
   art.height = Math.ceil(canvas.height / pixel);
   sky = paintSky(art.width, art.height);
+  planetImages = PLANETS.map(({ radius }, i) => paintPlanet(i, Math.round(radius * scale), 0));
   if (!playing) draw(performance.now());
 }
 
@@ -833,7 +1062,9 @@ function drawPointer(at: Point, tint: Tint) {
 }
 
 function drawHud() {
-  for (let i = 0; i < MAX_HP; i++) putHeart(pen, art.width - 10 - (MAX_HP - 1 - i) * 10, 10, i < ship.hp);
+  // The pilot has as many hearts as the ship.
+  const hp = surface.active ? surface.pilot.hp : ship.hp;
+  for (let i = 0; i < MAX_HP; i++) putHeart(pen, art.width - 10 - (MAX_HP - 1 - i) * 10, 10, i < hp);
   for (let i = 0; i < MAX_ROCKETS; i++) {
     putSlot(pen, 5 + i * 18, 5, 17);
     if (i < carried) putRocket(pen, 13.5 + i * 18, 13.5, -Math.PI / 4, OWN);
@@ -859,7 +1090,32 @@ function drawStick() {
   }
 }
 
+function drawPlanets(now: number) {
+  let nearest = { distance: Infinity, i: 0 };
+  let visible = false;
+  PLANETS.forEach((planet, i) => {
+    const at = toScreen(planet.x, planet.y);
+    const image = planetImages[i];
+    const reach = image.width / 2;
+    const distance = Math.hypot(delta(ship.x, planet.x), delta(ship.y, planet.y));
+    if (distance < nearest.distance) nearest = { distance, i };
+    const landed = [...players.values()].filter((player) => isLanded(player, now) && player.pilot!.planet === i);
+    // Whoever is down there can be found here.
+    for (const player of landed) drawPointer(at, tintOf(player.hue));
+    if (at.x < -reach || at.x > art.width + reach || at.y < -reach || at.y > art.height + reach) return;
+    visible = true;
+    pen.drawImage(image, Math.round(at.x - reach), Math.round(at.y - reach));
+    const count = landed.length ? ` · ${landed.length} ${landed.length > 1 ? 'pilots' : 'pilot'}` : '';
+    const y = at.y + Math.round(planet.radius * scale) + 13;
+    labels.push({ text: planet.name + count, x: at.x, y, size: 21, color: '#cfd3ff' });
+  });
+  // Shows the way until the player has been on a planet.
+  if (visible || hintsShown.has('land') || ship.respawn > 0) return;
+  drawPointer(toScreen(PLANETS[nearest.i].x, PLANETS[nearest.i].y), PALE);
+}
+
 function drawWorld(now: number) {
+  drawPlanets(now);
   crates.forEach((crate, i) => {
     if (crate.wait > 0) return;
     const spot = crateSpot(i, crate.round);
@@ -914,12 +1170,12 @@ function drawWorld(now: number) {
     const position = remotePosition(player, now);
     const at = toScreen(position.x, position.y);
     const tint = tintOf(player.hue);
-    drawShip(at, player.state!, tint, player.state!.shielded, player.name + (player.isHost ? ' ★' : ''));
+    drawShip(at, player.state!, player.state!.golden ? GOLD : tint, player.state!.shielded, player.name + (player.isHost ? ' ★' : ''));
     drawPointer(at, tint);
   }
   const middle = toScreen(ship.x, ship.y);
   if (ship.respawn <= 0) {
-    drawShip(middle, ship, OWN, ship.shield > 0);
+    drawShip(middle, ship, surface.golden ? GOLD : OWN, ship.shield > 0);
     // Shrinks as the boost runs out
     if (ship.boost > 0) putRing(pen, middle.x, middle.y, 19, '#ffb02e', ship.boost / BOOST_TIME);
   } else {
@@ -934,10 +1190,14 @@ function draw(now: number) {
   camera.shipX = ship.x;
   camera.shipY = ship.y;
   labels = [];
-  pen.drawImage(sky, 0, 0);
-  putScenery(pen, art.width, art.height, camera.x, camera.y, now);
+  if (playing && surface.active) {
+    surface.draw(pen, art.width, art.height, now);
+  } else {
+    pen.drawImage(sky, 0, 0);
+    putScenery(pen, art.width, art.height, camera.x, camera.y, now);
+    if (playing) drawWorld(now);
+  }
   if (playing) {
-    drawWorld(now);
     drawHud();
     drawStick();
   }

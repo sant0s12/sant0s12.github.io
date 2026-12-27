@@ -1,0 +1,992 @@
+/** Everything that happens after landing on a planet. main.ts runs space. */
+import {
+  OUTLINE, makeCanvas, paintSky, putArrow, putHeart, putRocket, putShip, putSlot, tintOf, type Tint,
+} from './art';
+import {
+  THEMES, Terrain, paintHills, putChest, putCracks, putCrystal, putGem, putGlow, putHills, putLava, putLight, putMob,
+  putPilot, putPlant, putRelic, putSatchel, type Lamp,
+} from './ground-art';
+import type { Connection } from './net';
+import {
+  BLAST_RADIUS, BOMB, FUEL, GUARDIAN, HUNTER, LENGTH, MOBS, ORE, PILOT_HP, PLAIN, PLANETS, SPIT, STRONG, TILE,
+  blastBlocks, breakBlock, buildWorld, canSee, crack, deltaX, findDen, inLava, isBlocked, makeMob, makePilot, makeZap,
+  moveBody, stepMob, stepPilot, stepZap, wrapX, zapHits,
+  type Body, type Mob, type Pilot, type RemoteMob, type RemotePilot, type RemoteZap, type World, type Zap,
+} from './planets';
+import { MAX_HP, type Ship } from './sim';
+
+export type FootInput = {
+  /** -1 to 1 */
+  move: number;
+  up: boolean;
+  fire: boolean;
+  /** Where the player points, if anywhere */
+  aim: number | null;
+  /** In pixels of the art, from the top left */
+  mouse: { x: number; y: number } | null;
+};
+
+export type Other = { name: string; tint: Tint; pilot: RemotePilot };
+
+type Host = {
+  selfId(): string;
+  tint(): Tint;
+  ship(): Ship;
+  connection(): Connection | null;
+  /** Everyone else who is on some planet right now */
+  others(): Map<string, Other>;
+  practising(): boolean;
+  say(text: string): void;
+  /** Says it only the first time */
+  hint(key: string, text: string): void;
+  label(text: string, x: number, y: number, size: number, color: string): void;
+  addRocket(): boolean;
+  botDied(): void;
+  died(by: string): void;
+  takeOff(planet: number): void;
+};
+
+type Spark = { x: number; y: number; vx: number; vy: number; life: number; color: string; size: number; falls: boolean };
+type Drop = Body & { kind: 'crystal' | 'heart' | 'rocket'; age: number };
+
+export type Upgrade = 'repair' | 'rocket' | 'blaster' | 'jet' | 'rapid';
+export const SHOP: { id: Upgrade; name: string; about: string; cost: number; once: boolean }[] = [
+  { id: 'repair', name: 'Repair ship', about: 'All hearts back', cost: 3, once: false },
+  { id: 'rocket', name: 'Rocket', about: 'Also blows up rock', cost: 3, once: false },
+  { id: 'jet', name: 'Bigger jetpack', about: 'Fly twice as long', cost: 10, once: true },
+  { id: 'blaster', name: 'Drill blaster', about: 'Double damage, digs faster', cost: 15, once: true },
+  { id: 'rapid', name: 'Rapid cannons', about: 'Your ship shoots faster', cost: 20, once: true },
+];
+
+/** Something outside the view, shown at its edge */
+type Guide = [spot: { x: number; y: number }, tint: Tint, name: string];
+
+const touch = () => matchMedia('(pointer: coarse)').matches;
+const GOLD = tintOf(46, 90);
+const GRAY = tintOf(225, 12);
+const BOT = 'bot';
+const MOB_INTERVAL = 125;
+const GUARDIAN_BREAK = 150; // seconds until it returns
+const SHIP_REACH = 32;
+/** Pilots step out beside the ship, where they can be seen. */
+const STEP_OUT = 19;
+const GEM_COLORS = ['#ffffff', '#d6fff4'];
+
+export class Surface {
+  #host: Host;
+  #worlds: (World | undefined)[] = [];
+  #terrains: Terrain[] = [];
+  #hills: HTMLCanvasElement[][] = [];
+  #sky: { key: string; canvas: HTMLCanvasElement } | null = null;
+
+  /** The planet we're on, or -1 */
+  planet = -1;
+  phase: 'down' | 'foot' | 'up' = 'down';
+  pilot: Pilot = makePilot(0, 0);
+  crystals = 0;
+  upgrades = new Set<Upgrade>();
+  relics = new Set<number>();
+  shipX = 0;
+  #progress = 0;
+  #opened = new Set<string>();
+  #drops: Drop[] = [];
+  #zaps: Zap[] = [];
+  #mobs: Mob[] = [];
+  /** Where the player who runs the creatures says they are */
+  #goals = new Map<number, RemoteMob>();
+  #sparks: Spark[] = [];
+  #satchel: { planet: number; x: number; y: number; amount: number } | null = null;
+  #guardianBack = PLANETS.map(() => 0);
+  /** A Guardian that was left alone keeps its wounds. */
+  #guardianHp = PLANETS.map(() => MOBS[GUARDIAN].hp);
+  #lastMobSend = 0;
+  #nextMob = 2;
+  #nextId = 1;
+  #botIn = 0;
+  #healIn = 0;
+  #leads = false;
+  #camera = { x: 0, y: 0 };
+  #flash = 0;
+
+  constructor(host: Host) {
+    this.#host = host;
+  }
+
+  get active() {
+    return this.planet >= 0;
+  }
+  get golden() {
+    return this.relics.size === PLANETS.length;
+  }
+  get #world() {
+    return this.#worldOf(this.planet);
+  }
+  get #tank() {
+    return FUEL[this.upgrades.has('jet') ? 1 : 0];
+  }
+  get #shipY() {
+    return this.#world.ground[Math.floor(this.shipX / TILE)] * TILE;
+  }
+  get #shipHeight() {
+    if (this.phase === 'foot') return 0;
+    const t = this.phase === 'down' ? 1 - this.#progress : this.#progress;
+    return t * t * 260;
+  }
+  /** Close enough to the ship to use it */
+  get atShip() {
+    const { pilot } = this;
+    if (!this.active || this.phase !== 'foot' || pilot.respawn > 0) return false;
+    return Math.abs(deltaX(pilot.x, this.shipX)) < SHIP_REACH && Math.abs(pilot.y - this.#shipY) < 30;
+  }
+
+  /** Forgets everything, for a new game. */
+  reset() {
+    this.planet = -1;
+    this.#worlds = [];
+    this.#terrains = [];
+    this.crystals = 0;
+    this.upgrades.clear();
+    this.relics.clear();
+    this.#opened.clear();
+    this.#satchel = null;
+    this.#guardianBack = PLANETS.map(() => 0);
+    this.#guardianHp = PLANETS.map(() => MOBS[GUARDIAN].hp);
+    this.#clear();
+  }
+
+  #clear() {
+    this.#drops = [];
+    this.#zaps = [];
+    this.#mobs = [];
+    this.#sparks = [];
+    this.#goals.clear();
+    this.#leads = false;
+  }
+
+  #worldOf(planet: number) {
+    let world = this.#worlds[planet];
+    if (!world) {
+      world = this.#worlds[planet] = buildWorld(planet);
+      this.#terrains[planet] = new Terrain(world);
+    }
+    return world;
+  }
+
+  land(planet: number) {
+    this.#clear();
+    this.planet = planet;
+    this.phase = 'down';
+    this.#progress = 0;
+    const world = this.#world;
+    this.#hills[planet] ??= paintHills(planet);
+    const taken = [...this.#here().values()].map(({ pilot }) => pilot.shipX);
+    // Near the others, so nobody has to search for long, but not on top of them
+    const pads = world.pads.map((column) => column * TILE + TILE / 2);
+    const free = pads.filter((x) => taken.every((other) => Math.abs(deltaX(x, other)) > 60));
+    const distance = (x: number) => Math.min(...taken.map((other) => Math.abs(deltaX(x, other))));
+    const choices = free.length ? free : pads;
+    this.shipX = taken.length
+      ? choices.sort((a, b) => distance(a) - distance(b))[0]
+      : choices[Math.floor(Math.random() * choices.length)];
+    this.pilot = makePilot(this.shipX + STEP_OUT, this.#shipY);
+    this.pilot.fuel = this.#tank;
+    this.#camera = { x: this.shipX, y: this.#shipY - 200 };
+    this.#botIn = 14;
+    this.#nextMob = 3;
+    this.#host.say(`Landing on ${PLANETS[planet].name}. ${PLANETS[planet].hint}`);
+  }
+
+  leave() {
+    if (!this.atShip) return;
+    this.phase = 'up';
+    this.#progress = 0;
+  }
+
+  /** Returns whether the player could pay for it. */
+  buy(id: Upgrade): boolean {
+    const item = SHOP.find((one) => one.id === id)!;
+    const ship = this.#host.ship();
+    if (!this.atShip || this.crystals < item.cost || (item.once && this.upgrades.has(id))) return false;
+    if (id === 'repair') {
+      if (ship.hp >= MAX_HP) return false;
+      ship.hp = MAX_HP;
+    } else if (id === 'rocket') {
+      if (!this.#host.addRocket()) return false;
+    } else {
+      this.upgrades.add(id);
+    }
+    this.crystals -= item.cost;
+    this.#burst(this.shipX, this.#shipY - 20, 16, GEM_COLORS);
+    return true;
+  }
+
+  /** What the others need to know about us */
+  state(kills: number): RemotePilot {
+    const { pilot } = this;
+    const aboard = this.phase !== 'foot';
+    return {
+      planet: this.planet, x: pilot.x, y: pilot.y, vx: pilot.vx, vy: pilot.vy, aim: pilot.aim,
+      hp: pilot.respawn > 0 ? 0 : pilot.hp, kills, jetting: pilot.jetting, grounded: pilot.grounded, aboard,
+      golden: this.golden, safe: pilot.safe > 0.8, leads: this.#leads, shipX: this.shipX, shipHeight: this.#shipHeight,
+    };
+  }
+
+  // ── What the others tell us ──
+
+  /** All blocks we know are gone, for somebody who just joined */
+  changes(): { planet: number; blocks: number[] }[] {
+    return this.#worlds.flatMap((world, planet) => (world?.dug.size ? [{ planet, blocks: [...world.dug] }] : []));
+  }
+
+  dug(planet: number, blocks: number[]) {
+    const world = this.#worldOf(planet);
+    for (const index of blocks) {
+      if (!breakBlock(world, index)) continue;
+      this.#terrains[planet].changed(index);
+      if (planet === this.planet && blocks.length < 30) this.#crumble(index);
+    }
+  }
+
+  zap(id: string, zap: RemoteZap) {
+    if (zap.planet !== this.planet) return;
+    this.#zaps.push(makeZap(zap.x, zap.y, zap.angle, zap.kind, zap.kind === SPIT ? `mob:${GUARDIAN}` : id));
+  }
+
+  mobs(id: string, planet: number, mobs: RemoteMob[]) {
+    if (planet !== this.planet || this.#leader() !== id) return;
+    this.#goals = new Map(mobs.map((mob) => [mob.id, mob]));
+    this.#mobs = mobs.map((goal) => {
+      const mob = this.#mobs.find((one) => one.id === goal.id) ?? makeMob(goal.id, goal.type, goal.x, goal.y);
+      mob.hp = goal.hp;
+      mob.facing = goal.facing;
+      return mob;
+    });
+  }
+
+  mobEnd(from: string, planet: number, id: number, type: number, x: number, y: number) {
+    if (type === GUARDIAN) this.#guardianFell(planet, performance.now());
+    if (planet !== this.planet || this.#leader() !== from) return;
+    this.#mobs = this.#mobs.filter((mob) => mob.id !== id);
+    this.#loot(type, x, y);
+  }
+
+  /** Another player on this planet died. */
+  fell(pilot: RemotePilot) {
+    if (pilot.planet === this.planet) this.#burst(pilot.x, pilot.y - 7, 22, ['#fff3a8', '#ffb02e', '#e5482d']);
+  }
+
+  // ── Every frame ──
+
+  /** Everyone else on this planet */
+  #here() {
+    return new Map([...this.#host.others()].filter(([, { pilot }]) => pilot.planet === this.planet));
+  }
+
+  /** One player moves the creatures for everybody: whoever already does, or else the lowest ID. */
+  #leader() {
+    const here = [...this.#here()].filter(([, { pilot }]) => !pilot.aboard || pilot.leads);
+    const ids = here.map(([id]) => id);
+    const leading = here.filter(([, { pilot }]) => pilot.leads).map(([id]) => id);
+    const self = this.phase === 'foot' ? [this.#host.selfId()] : [];
+    if (this.#leads) leading.push(...self);
+    return (leading.length ? leading : [...ids, ...self]).sort()[0];
+  }
+
+  update(dt: number, now: number, input: FootInput) {
+    const { pilot } = this;
+    const world = this.#world;
+    this.#flash = Math.max(0, this.#flash - dt);
+    if (this.phase === 'down') {
+      this.#progress += dt / 1.6;
+      this.#dust();
+      if (this.#progress >= 1) {
+        this.phase = 'foot';
+        this.#burst(this.shipX, this.#shipY - 2, 18, ['#b8b0c4', '#8d87a3']);
+        this.#host.hint(
+          'foot',
+          touch()
+            ? 'Push the joystick sideways to walk and up to fly. Fire shoots where you push, or at the closest enemy. Shots also dig.'
+            : 'Arrows to walk, up to fly, Space or the mouse to shoot. Shots also dig. Hold the down arrow and shoot to dig down.',
+        );
+        this.#host.hint('relic', 'The golden arrow points to a relic. Something guards it.');
+      }
+    } else if (this.phase === 'up') {
+      this.#progress += dt / 1.2;
+      this.#dust();
+      if (this.#progress >= 1) {
+        const from = this.planet;
+        this.planet = -1;
+        this.#clear();
+        return this.#host.takeOff(from);
+      }
+    } else if (pilot.respawn > 0) {
+      pilot.respawn -= dt;
+      if (pilot.respawn <= 0) {
+        this.pilot = makePilot(this.shipX + STEP_OUT, this.#shipY);
+        this.pilot.fuel = this.#tank;
+      }
+    } else {
+      stepPilot(world, pilot, input, dt, this.#tank);
+      if (inLava(world, pilot)) this.#hurt(1, 'lava', 0);
+      this.#shoot(input);
+      this.#touch(dt);
+    }
+
+    this.#moveMobs(dt, now);
+    this.#moveZaps(dt);
+    this.#moveDrops(dt);
+    for (const spark of this.#sparks) {
+      spark.x = wrapX(spark.x + spark.vx * dt);
+      spark.y += spark.vy * dt;
+      if (spark.falls) spark.vy += 260 * dt;
+      spark.life -= dt;
+    }
+    this.#sparks = this.#sparks.filter((spark) => spark.life > 0);
+
+    const [x, y] = this.phase === 'foot' ? [this.pilot.x, this.pilot.y - 12] : [this.shipX, this.#shipY - 24 - this.#shipHeight * 0.6];
+    const follow = 1 - Math.exp(-9 * dt);
+    this.#camera.x = wrapX(this.#camera.x + deltaX(this.#camera.x, x) * follow);
+    this.#camera.y += (y - this.#camera.y) * follow;
+  }
+
+  /** Everyone to shoot at. Pilots seem closer than they are, so aiming prefers them to creatures. */
+  #enemies() {
+    const found = this.#mobs.map((mob) => ({ x: mob.x, y: mob.y - mob.height / 2, weight: mob.type === HUNTER ? 0.6 : 1 }));
+    for (const { pilot } of this.#here().values()) {
+      if (!pilot.aboard && pilot.hp > 0) found.push({ x: pilot.x, y: pilot.y - 7, weight: 0.6 });
+    }
+    return found;
+  }
+
+  #shoot({ aim, mouse, fire }: FootInput) {
+    const { pilot } = this;
+    const world = this.#world;
+    const y = pilot.y - 7;
+    if (mouse) {
+      pilot.aim = Math.atan2(mouse.y - this.#sy(y), mouse.x - this.#sx(pilot.x));
+    } else {
+      // Helps to hit what the player roughly points at
+      let best = aim === null ? 175 : 210;
+      let target: number | null = null;
+      for (const enemy of this.#enemies()) {
+        const dx = deltaX(pilot.x, enemy.x);
+        const angle = Math.atan2(enemy.y - y, dx);
+        const distance = Math.hypot(dx, enemy.y - y) * enemy.weight;
+        const off = aim === null ? 0 : Math.abs(Math.atan2(Math.sin(angle - aim), Math.cos(angle - aim)));
+        if (distance >= best || off > 0.65 || !canSee(world, pilot.x, y, enemy.x, enemy.y)) continue;
+        [best, target] = [distance, angle];
+      }
+      if (target !== null) pilot.aim = target;
+      else if (aim !== null) pilot.aim = aim;
+    }
+    if (!fire || pilot.cooldown > 0) return;
+    const strong = this.upgrades.has('blaster');
+    pilot.cooldown = strong ? 0.17 : 0.21;
+    this.#fire(pilot.x, y, pilot.aim, strong ? STRONG : PLAIN, this.#host.selfId());
+  }
+
+  #fire(x: number, y: number, angle: number, kind: number, owner: string) {
+    this.#zaps.push(makeZap(x, y, angle, kind, owner));
+    this.#host.connection()?.sendZap({ planet: this.planet, x, y, angle, kind });
+  }
+
+  /** Rockets are bombs down here. Returns whether one was thrown. */
+  bomb() {
+    const { pilot } = this;
+    if (this.phase !== 'foot' || pilot.respawn > 0) return false;
+    this.#fire(pilot.x, pilot.y - 8, pilot.aim, BOMB, this.#host.selfId());
+    return true;
+  }
+
+  /** Chests, relics, the ship, and whatever we dropped when we died */
+  #touch(dt: number) {
+    const { pilot } = this;
+    const world = this.#world;
+    const near = (spot: { x: number; y: number }, reach: number) =>
+      Math.abs(deltaX(pilot.x, spot.x)) < reach && Math.abs(pilot.y - spot.y) < reach + 4;
+    world.chests.forEach((chest, i) => {
+      const key = `${this.planet}:${i}`;
+      if (this.#opened.has(key) || !near(chest, 11)) return;
+      this.#opened.add(key);
+      this.#burst(chest.x, chest.y - 8, 14, ['#ffe15a', '#fff3a8']);
+      this.#drop('crystal', chest.x, chest.y - 8, 4 + Math.floor(Math.random() * 4));
+      if (Math.random() < 0.6) this.#drop('heart', chest.x, chest.y - 8);
+      if (Math.random() < 0.45) this.#drop('rocket', chest.x, chest.y - 8);
+    });
+    const { relic } = world;
+    if (!this.relics.has(this.planet) && near(relic, 13)) {
+      if (this.#mobs.some((mob) => mob.type === GUARDIAN)) {
+        this.#host.hint(`locked${this.planet}`, `The ${PLANETS[this.planet].relic} won't move while its Guardian lives.`);
+      } else {
+        this.relics.add(this.planet);
+        this.crystals += 5;
+        this.#flash = 0.5;
+        this.#burst(relic.x, relic.y - 14, 50, ['#ffe15a', '#fff3a8', '#ffffff', ...THEMES[this.planet].ore]);
+        this.#host.say(`You found the ${PLANETS[this.planet].relic}! Relics: ${this.relics.size} of ${PLANETS.length}.`);
+        if (this.golden) this.#host.say('All relics are yours. Your ship turns to gold, and everyone can see it.');
+      }
+    }
+    const satchel = this.#satchel;
+    if (satchel?.planet === this.planet && near(satchel, 12)) {
+      this.crystals += satchel.amount;
+      this.#satchel = null;
+      this.#host.say(`You got your ${satchel.amount} crystals back.`);
+    }
+    if (!this.atShip) return;
+    this.#host.hint('workshop', 'Back at your ship you heal, and you can spend crystals in the workshop.');
+    this.#healIn -= dt;
+    if (this.#healIn > 0 || pilot.hp >= PILOT_HP) return;
+    this.#healIn = 1.2;
+    pilot.hp += 1;
+  }
+
+  #hurt(amount: number, by: string, push: number) {
+    const { pilot } = this;
+    if (pilot.safe > 0 || pilot.respawn > 0 || this.phase !== 'foot') return;
+    pilot.hp -= amount;
+    pilot.safe = 0.75;
+    this.#healIn = 4; // no healing in the middle of a fight
+    pilot.vx += push;
+    if (push || by === 'lava') pilot.vy = Math.min(pilot.vy, -110);
+    this.#burst(pilot.x, pilot.y - 7, 8, ['#ffb3bd', '#e5304a']);
+    if (pilot.hp > 0) return;
+    pilot.hp = 0;
+    pilot.respawn = 2.5;
+    this.#burst(pilot.x, pilot.y - 7, 26, ['#fff3a8', '#ffb02e', '#e5482d']);
+    const lost = Math.ceil(this.crystals / 2);
+    if (lost > 0) {
+      this.crystals -= lost;
+      // Not in lava, where nobody could get it back
+      const safe = by === 'lava' ? { x: this.shipX, y: this.#shipY } : pilot;
+      this.#satchel = { planet: this.planet, x: safe.x, y: safe.y, amount: lost };
+      this.#host.hint('satchel', 'You dropped half of your crystals where you fell. Go and get them.');
+    }
+    this.#host.died(by);
+  }
+
+  // ── Creatures ──
+
+  #moveMobs(dt: number, now: number) {
+    const world = this.#world;
+    const { pilot } = this;
+    const connection = this.#host.connection();
+    const lead = (this.#leads = this.#leader() === this.#host.selfId());
+    const alive = this.phase === 'foot' && pilot.respawn <= 0;
+    if (lead) {
+      const prey = [...this.#here().values()].filter((o) => !o.pilot.aboard && o.pilot.hp > 0).map((o) => ({ x: o.pilot.x, y: o.pilot.y }));
+      if (alive) prey.push({ x: pilot.x, y: pilot.y });
+      const closest = (x: number, y: number) =>
+        prey
+          .map((p) => ({ p, d: Math.hypot(deltaX(x, p.x), p.y - y) }))
+          .sort((a, b) => a.d - b.d)[0] as { p: { x: number; y: number }; d: number } | undefined;
+      this.#spawn(world, prey, dt, now);
+      for (const mob of this.#mobs) {
+        const target = closest(mob.x, mob.y);
+        for (const angle of stepMob(world, mob, target?.p ?? null, dt)) {
+          const y = mob.y - mob.height / 2;
+          if (mob.type === HUNTER) this.#zaps.push(makeZap(mob.x, y, angle, PLAIN, BOT));
+          else this.#fire(mob.x, y, angle, SPIT, `mob:${mob.type}`);
+        }
+        if (target && target.d > 430 && mob.type !== HUNTER) mob.hp = Math.min(mob.hp, -1000);
+      }
+      for (const mob of this.#mobs) {
+        if (mob.hp > 0 || mob.hp <= -1000) continue;
+        connection?.sendMobEnd(this.planet, mob.id, mob.type, mob.x, mob.y);
+        if (mob.type === GUARDIAN) this.#guardianFell(this.planet, now);
+        this.#loot(mob.type, mob.x, mob.y);
+      }
+      this.#mobs = this.#mobs.filter((mob) => mob.hp > 0);
+      if (connection && now - this.#lastMobSend > MOB_INTERVAL && this.#here().size) {
+        this.#lastMobSend = now;
+        connection.sendMobs(this.planet, this.#mobs);
+      }
+    } else {
+      for (const mob of this.#mobs) {
+        const goal = this.#goals.get(mob.id);
+        if (!goal) continue;
+        const follow = 1 - Math.exp(-11 * dt);
+        const dy = goal.y - mob.y;
+        mob.vx = deltaX(mob.x, goal.x) * 8;
+        mob.vy = dy * 8;
+        mob.x = wrapX(mob.x + deltaX(mob.x, goal.x) * follow);
+        mob.y += dy * follow;
+        mob.grounded = Math.abs(dy) < 1 && isBlocked(world, mob.x, mob.y + 3, mob.width, 4);
+      }
+    }
+    const guardian = this.#mobs.find((mob) => mob.type === GUARDIAN);
+    if (guardian) this.#guardianHp[this.planet] = guardian.hp;
+    if (!alive) return;
+    for (const mob of this.#mobs) {
+      const { damage } = MOBS[mob.type];
+      const dx = deltaX(mob.x, pilot.x);
+      const overlaps = pilot.y > mob.y - mob.height && pilot.y - pilot.height < mob.y;
+      if (damage && overlaps && Math.abs(dx) < (mob.width + pilot.width) / 2 - 1) {
+        this.#hurt(damage, `mob:${mob.type}`, (dx < 0 ? -1 : 1) * 130);
+      }
+    }
+  }
+
+  #spawn(world: World, prey: { x: number; y: number }[], dt: number, now: number) {
+    const { relic } = world;
+    const awake = prey.some((p) => Math.abs(deltaX(relic.x, p.x)) < 260 && Math.abs(relic.y - p.y) < 220);
+    if (awake && now / 1000 >= this.#guardianBack[this.planet] && !this.#mobs.some((mob) => mob.type === GUARDIAN)) {
+      const guardian = makeMob(this.#newId(), GUARDIAN, relic.x, relic.y - 40);
+      guardian.hp = this.#guardianHp[this.planet];
+      this.#mobs.push(guardian);
+    }
+    if (this.#host.practising() && prey.length && !this.#mobs.some((mob) => mob.type === HUNTER)) {
+      this.#botIn -= dt;
+      const den = this.#botIn <= 0 && findDen(world, prey[0], HUNTER);
+      if (den) {
+        this.#botIn = 16;
+        this.#mobs.push(makeMob(this.#newId(), HUNTER, den.x, den.y));
+        this.#host.hint('bot', 'The bot followed you down here.');
+      }
+    }
+    this.#nextMob -= dt;
+    if (this.#nextMob > 0 || !prey.length) return;
+    this.#nextMob = 1.2 + Math.random() * 1.6;
+    const around = prey[Math.floor(Math.random() * prey.length)];
+    const near = this.#mobs.filter((mob) => mob.type < GUARDIAN && Math.abs(deltaX(mob.x, around.x)) < 300).length;
+    const deep = around.y / TILE - world.ground[Math.floor(around.x / TILE)] > 12;
+    if (near >= (deep ? 5 : 3) || this.#mobs.length > 11) return;
+    const types = PLANETS[this.planet].mobs;
+    const type = types[Math.floor(Math.random() * types.length)];
+    const den = findDen(world, around, type);
+    if (den && Math.abs(deltaX(den.x, this.shipX)) > 60) this.#mobs.push(makeMob(this.#newId(), type, den.x, den.y));
+  }
+
+  #guardianFell(planet: number, now: number) {
+    this.#guardianBack[planet] = now / 1000 + GUARDIAN_BREAK;
+    this.#guardianHp[planet] = MOBS[GUARDIAN].hp;
+  }
+
+  #newId() {
+    // Random enough not to meet the ones of a player who leads later
+    return ++this.#nextId * 1000 + Math.floor(Math.random() * 1000);
+  }
+
+  #loot(type: number, x: number, y: number) {
+    const { slime, ore } = THEMES[this.planet];
+    this.#burst(x, y - 6, type === GUARDIAN ? 70 : 16, type === GUARDIAN ? ['#fff', '#ffe15a', ...ore] : [slime.r, slime.p, slime.d]);
+    this.#drop('crystal', x, y - 6, MOBS[type].loot);
+    if (type === GUARDIAN) {
+      this.#flash = 0.35;
+      this.#drop('heart', x, y - 6, 3);
+      this.#host.say(`The Guardian of ${PLANETS[this.planet].name} has fallen. Take the relic before it returns!`);
+    } else if (Math.random() < 0.22) this.#drop('heart', x, y - 6);
+    if (type === HUNTER) this.#host.botDied();
+  }
+
+  // ── Shots, blocks and loot ──
+
+  #moveZaps(dt: number) {
+    const world = this.#world;
+    const self = this.#host.selfId();
+    const { pilot } = this;
+    const lead = this.#leads;
+    const others = this.#here();
+    for (const zap of this.#zaps) {
+      const blocks = stepZap(world, zap, dt);
+      const mine = zap.owner === self;
+      const fromMob = zap.owner.startsWith('mob:') || zap.owner === BOT;
+      let hit = blocks.length > 0;
+      if (blocks.length && mine && zap.kind !== BOMB) {
+        const power = zap.kind === STRONG ? 2 : 1;
+        this.#break(blocks.filter((index) => crack(world, index, power)));
+      }
+      if (zap.life > 0 && !mine && pilot.respawn <= 0 && this.phase === 'foot' && zapHits(zap, pilot)) {
+        zap.life = 0;
+        hit = true;
+        if (zap.kind !== BOMB) this.#hurt(1, zap.owner, Math.sign(zap.vx) * 50);
+      }
+      if (zap.life > 0) {
+        for (const [id, other] of others) {
+          if (id === zap.owner || other.pilot.aboard || other.pilot.hp <= 0) continue;
+          if (!zapHits(zap, { ...other.pilot, width: 7, height: 14 })) continue;
+          zap.life = 0; // only for show, they count the damage
+          hit = true;
+        }
+      }
+      if (zap.life > 0 && !fromMob) {
+        const mob = this.#mobs.find((one) => zapHits(zap, one));
+        if (mob) {
+          zap.life = 0;
+          hit = true;
+          if (lead && zap.kind !== BOMB) mob.hp -= zap.kind === STRONG ? 2 : 1;
+          if (lead && mob.type !== GUARDIAN) mob.vx += Math.sign(zap.vx) * 45;
+        }
+      }
+      if (zap.kind === BOMB && zap.life <= 0) this.#explode(zap, mine, lead);
+      else if (hit) this.#burst(zap.x, zap.y, 4, ['#fff3a8', '#ffffff']);
+    }
+    this.#zaps = this.#zaps.filter((zap) => zap.life > 0);
+  }
+
+  #explode(zap: Zap, mine: boolean, lead: boolean) {
+    const { pilot } = this;
+    this.#burst(zap.x, zap.y, 46, ['#fff3a8', '#ffb02e', '#e5482d', '#6d6780'], 150);
+    if (mine) this.#break(blastBlocks(this.#world, zap.x, zap.y, BLAST_RADIUS));
+    const dx = deltaX(zap.x, pilot.x);
+    const dy = pilot.y - 7 - zap.y;
+    const distance = Math.hypot(dx, dy);
+    if (distance < 34) {
+      // Your own blast only throws you.
+      if (!mine) this.#hurt(2, zap.owner, 0);
+      pilot.vx += (dx / (distance || 1)) * 150;
+      pilot.vy += (dy / (distance || 1)) * 190;
+    }
+    if (!lead) return;
+    for (const mob of this.#mobs) {
+      if (Math.hypot(deltaX(zap.x, mob.x), mob.y - mob.height / 2 - zap.y) < 34 + mob.width / 2) mob.hp -= 8;
+    }
+  }
+
+  /** Breaks blocks ourselves and tells everyone. */
+  #break(blocks: number[]) {
+    const world = this.#world;
+    const broken: number[] = [];
+    for (const index of blocks) {
+      const block = breakBlock(world, index);
+      if (!block) continue;
+      broken.push(index);
+      this.#terrains[this.planet].changed(index);
+      this.#crumble(index);
+      const [x, y] = [(index % (LENGTH / TILE)) * TILE + 4, Math.floor(index / (LENGTH / TILE)) * TILE + 6];
+      if (block === ORE) this.#drop('crystal', x, y, 1);
+    }
+    if (broken.length) this.#host.connection()?.sendDug(this.planet, broken);
+  }
+
+  #crumble(index: number) {
+    const columns = LENGTH / TILE;
+    const { dirt, stone } = THEMES[this.planet];
+    this.#burst((index % columns) * TILE + 4, Math.floor(index / columns) * TILE + 4, 5, [dirt[0], stone[0], stone[1]], 50);
+  }
+
+  #drop(kind: Drop['kind'], x: number, y: number, count = 1) {
+    for (let i = 0; i < count && this.#drops.length < 150; i++) {
+      this.#drops.push({
+        kind, x, y, vx: Math.random() * 100 - 50, vy: -50 - Math.random() * 70, width: 4, height: 4, grounded: false, age: 0,
+      });
+    }
+  }
+
+  #moveDrops(dt: number) {
+    const { pilot } = this;
+    const world = this.#world;
+    const { gravity } = PLANETS[this.planet];
+    const alive = pilot.respawn <= 0 && this.phase === 'foot';
+    for (const drop of this.#drops) {
+      drop.age += dt;
+      const dx = deltaX(drop.x, pilot.x);
+      const dy = pilot.y - 7 - drop.y;
+      const distance = Math.hypot(dx, dy);
+      const wanted = drop.kind !== 'heart' || pilot.hp < PILOT_HP;
+      if (alive && wanted && drop.age > 0.35 && distance < 46) {
+        // Flies to the player, through walls if it has to
+        drop.x = wrapX(drop.x + (dx / distance) * 190 * dt);
+        drop.y += (dy / distance) * 190 * dt;
+        if (distance > 9) continue;
+        if (drop.kind === 'crystal') this.crystals += 1;
+        else if (drop.kind === 'heart') pilot.hp = Math.min(PILOT_HP, pilot.hp + 1);
+        else if (!this.#host.addRocket()) {
+          drop.age = -3; // no room, try again later
+          continue;
+        }
+        drop.age = Infinity;
+        this.#burst(pilot.x, pilot.y - 8, 4, GEM_COLORS, 40);
+        continue;
+      }
+      drop.vx *= Math.exp(-(drop.grounded ? 8 : 1) * dt);
+      drop.vy = Math.min(200, drop.vy + gravity * dt);
+      moveBody(world, drop, dt);
+    }
+    this.#drops = this.#drops.filter((drop) => drop.age < 60);
+  }
+
+  #burst(x: number, y: number, count: number, colors: readonly string[], speed = 100) {
+    for (let i = 0; i < count && this.#sparks.length < 400; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const fast = Math.random() * speed;
+      this.#sparks.push({
+        x, y, vx: Math.cos(angle) * fast, vy: Math.sin(angle) * fast - speed * 0.3,
+        life: 0.25 + Math.random() * 0.5, color: colors[Math.floor(Math.random() * colors.length)], size: Math.random() < 0.4 ? 2 : 1, falls: true,
+      });
+    }
+  }
+
+  /** Blown up by the engines while the ship is close to the ground */
+  #dust() {
+    if (this.#shipHeight > 50) return;
+    for (let i = 0; i < 2; i++) {
+      const side = Math.random() < 0.5 ? -1 : 1;
+      this.#sparks.push({
+        x: this.shipX + side * 6, y: this.#shipY - 1, vx: side * (30 + Math.random() * 60), vy: -Math.random() * 25,
+        life: 0.4 + Math.random() * 0.4, color: Math.random() < 0.5 ? '#b8b0c4' : '#8d87a3', size: 2, falls: false,
+      });
+    }
+  }
+
+  // ── Drawing ──
+
+  #left = 0;
+  #top = 0;
+  #width = 0;
+  #sx(x: number) {
+    return Math.round(deltaX(this.#left + this.#width / 2, x) + this.#width / 2);
+  }
+  #sy(y: number) {
+    return Math.round(y - this.#top);
+  }
+
+  draw(pen: CanvasRenderingContext2D, width: number, height: number, now: number) {
+    const world = this.#world;
+    const { planet, pilot } = this;
+    const theme = THEMES[planet];
+    this.#width = width;
+    this.#left = Math.round(this.#camera.x - width / 2);
+    this.#top = Math.min(Math.round(this.#camera.y - height / 2), 104 * TILE - height);
+    const [left, top] = [this.#left, this.#top];
+
+    const key = `${planet} ${width} ${height}`;
+    if (this.#sky?.key !== key) this.#sky = { key, canvas: this.#paintSky(width, height) };
+    pen.drawImage(this.#sky.canvas, 0, 0);
+    putHills(pen, this.#hills[planet], width, height * 0.62 - (top + height / 2 - 26 * TILE) * 0.25, this.#camera.x);
+
+    const lamps: Lamp[] = [];
+    const guides: Guide[] = [];
+    const visible = (x: number, y: number, margin = 60) => x > -margin && x < width + margin && y > -margin && y < height + margin;
+    for (const { column, kind } of world.plants) {
+      const [x, y] = [this.#sx(column * TILE + 4), this.#sy(world.ground[column] * TILE)];
+      // Plants fall when the ground under them is gone.
+      if (visible(x, y) && !world.dug.has(world.ground[column] * (LENGTH / TILE) + column)) putPlant(pen, planet, kind, x, y + 1);
+    }
+    this.#terrains[planet].draw(pen, left, top, width, height);
+    putLava(pen, world, left, top, width, height, now);
+    putCracks(pen, world, left, top);
+    for (const glow of world.glows) {
+      const [x, y] = [this.#sx(glow.x), this.#sy(glow.y)];
+      if (!visible(x, y, 90) || !isBlocked(world, glow.x, glow.y + 4, 2, 2)) continue;
+      putGlow(pen, planet, glow.kind, x, y);
+      lamps.push({ x, y: y - 5, power: 0.6 + Math.sin(now / 900 + glow.x) * 0.06 });
+    }
+    world.chests.forEach((chest, i) => {
+      const [x, y] = [this.#sx(chest.x), this.#sy(chest.y)];
+      if (!visible(x, y)) return;
+      const open = this.#opened.has(`${planet}:${i}`);
+      putChest(pen, x, y, open);
+      if (!open) lamps.push({ x, y: y - 6, power: 0.42 });
+    });
+
+    const { relic } = world;
+    const [rx, ry] = [this.#sx(relic.x), this.#sy(relic.y)];
+    if (!this.relics.has(planet) && visible(rx, ry, 100)) {
+      putRelic(pen, planet, rx, ry - 12 + Math.round(Math.sin(now / 400) * 2));
+      lamps.push({ x: rx, y: ry - 12, power: 0.85 });
+    }
+    if (this.#satchel?.planet === planet) {
+      const [x, y] = [this.#sx(this.#satchel.x), this.#sy(this.#satchel.y)];
+      putSatchel(pen, x, y - 3 + Math.round(Math.sin(now / 300)));
+      lamps.push({ x, y: y - 4, power: 0.6 });
+    }
+
+    // Ships, ours last
+    const others = this.#here();
+    for (const { pilot: other, tint, name } of others.values()) {
+      this.#drawShip(pen, other.shipX, other.shipHeight, other.golden ? GOLD : tint, MAX_HP, lamps, other.aboard ? name : '');
+    }
+    this.#drawShip(pen, this.shipX, this.#shipHeight, this.golden ? GOLD : this.#host.tint(), this.#host.ship().hp, lamps, '');
+
+    for (const drop of this.#drops) {
+      const [x, y] = [this.#sx(drop.x), this.#sy(drop.y)];
+      if (drop.kind === 'crystal') putCrystal(pen, planet, x, y - 3);
+      else if (drop.kind === 'heart') putHeart(pen, x, y - 4, true);
+      else putRocket(pen, x, y - 4, -Math.PI / 4, this.#host.tint());
+    }
+    for (const mob of this.#mobs) {
+      const [x, y] = [this.#sx(mob.x), this.#sy(mob.y)];
+      if (!visible(x, y)) continue;
+      const aim = Math.atan2(pilot.y - 7 - (mob.y - mob.height / 2), deltaX(mob.x, pilot.x));
+      putMob(pen, planet, mob, x, y, now, GRAY, aim);
+      if (mob.type === GUARDIAN) lamps.push({ x, y: y - 13, power: 0.8 });
+    }
+    for (const { pilot: other, tint, name } of others.values()) {
+      if (other.aboard || other.hp <= 0) continue;
+      const [x, y] = [this.#sx(other.x), this.#sy(other.y)];
+      if (!other.safe || Math.floor(now / 90) % 2) putPilot(pen, x, y, other, tint, now);
+      lamps.push({ x, y: y - 7, power: 0.8 });
+      if (visible(x, y, 10)) this.#host.label(name, x, y - 21, 19, tint.light);
+      else guides.push([{ x: other.x, y: other.y - 7 }, tint, name]);
+    }
+    if (this.phase === 'foot' && pilot.respawn <= 0) {
+      const [x, y] = [this.#sx(pilot.x), this.#sy(pilot.y)];
+      if (pilot.safe <= 0 || Math.floor(now / 70) % 2) putPilot(pen, x, y, pilot, this.#host.tint(), now);
+      lamps.push({ x, y: y - 7, power: 1.05 });
+    }
+    for (const zap of this.#zaps) this.#drawZap(pen, zap, lamps);
+    for (const spark of this.#sparks) {
+      pen.fillStyle = spark.color;
+      pen.fillRect(this.#sx(spark.x), this.#sy(spark.y), spark.size, spark.size);
+    }
+    this.#drawWeather(pen, width, height, now);
+    putLight(pen, world, left, top, width, height, lamps);
+    this.#drawBars(pen);
+    this.#drawGuides(pen, width, height, guides);
+    if (this.#flash > 0) {
+      pen.globalAlpha = Math.min(1, this.#flash * 1.6);
+      pen.fillStyle = '#fff';
+      pen.fillRect(0, 0, width, height);
+      pen.globalAlpha = 1;
+    }
+    if (pilot.respawn > 0) this.#host.label('You died. Back at your ship in a moment', width / 2, height / 2, 24, '#ff8a8a');
+  }
+
+  #paintSky(width: number, height: number) {
+    const canvas = paintSky(width, height, THEMES[this.planet].sky);
+    const ctx = canvas.getContext('2d')!;
+    // Stars near the top, and the sun or a moon
+    for (let i = 0; i < width / 5; i++) {
+      const y = ((i * 7919) % 1000) / 1000;
+      ctx.globalAlpha = 0.8 - y * 0.8;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect((i * 104729) % width, Math.round(y * height * 0.55), 1, 1);
+    }
+    ctx.globalAlpha = 1;
+    const sun = makeCanvas(41, 41);
+    const color = ['#ffd27a', '#fff6cf', '#ffe3f4', '#f2fbff'][this.planet];
+    for (const [radius, alpha] of [[20, 0.12], [16, 0.2], [12, 1]]) {
+      sun.ctx.globalAlpha = alpha;
+      sun.ctx.fillStyle = color;
+      for (let y = -radius; y <= radius; y++) {
+        const half = Math.round(Math.sqrt(radius * radius - y * y));
+        sun.ctx.fillRect(20 - half, 20 + y, half * 2 + 1, 1);
+      }
+    }
+    ctx.drawImage(sun.canvas, Math.round(width * 0.68), Math.round(height * 0.16));
+    return canvas;
+  }
+
+  #drawShip(pen: CanvasRenderingContext2D, x: number, lift: number, tint: Tint, hp: number, lamps: Lamp[], name: string) {
+    const ground = this.#world.ground[Math.floor(wrapX(x) / TILE)] * TILE;
+    const [sx, sy] = [this.#sx(x), this.#sy(ground - lift)];
+    if (sx < -40 || sx > this.#width + 40) return;
+    if (lift > 0) {
+      for (const side of [-4, 3]) {
+        for (let i = 0; i < 9; i++) {
+          pen.fillStyle = i < 3 ? '#fff3a8' : i < 6 ? '#ffb02e' : '#e5482d';
+          const w = i < 6 ? 2 : 1;
+          pen.fillRect(sx + side + Math.round(Math.random() - 0.5), sy - 4 + i * 2, w, 2);
+        }
+      }
+    } else {
+      // Landing gear
+      pen.fillStyle = OUTLINE;
+      for (const side of [-1, 1]) {
+        pen.fillRect(sx + side * 6 - 1, sy - 5, 2, 4);
+        pen.fillRect(sx + side * 6 - 2, sy - 1, 4, 1);
+      }
+    }
+    putShip(pen, sx, sy - 14, -Math.PI / 2, tint, hp, 1);
+    lamps.push({ x: sx, y: sy - 14, power: 0.9 });
+    if (name) this.#host.label(name, sx, sy - 32, 19, tint.light);
+  }
+
+  #drawZap(pen: CanvasRenderingContext2D, zap: Zap, lamps: Lamp[]) {
+    const [x, y] = [this.#sx(zap.x), this.#sy(zap.y)];
+    const angle = Math.atan2(zap.vy, zap.vx);
+    lamps.push({ x, y, power: zap.kind === BOMB ? 0.8 : 0.55 });
+    if (zap.kind === BOMB) return putRocket(pen, x, y, angle, this.#host.tint());
+    const { r, p, d } = THEMES[this.planet].slime;
+    const mine = zap.owner === this.#host.selfId();
+    const colors = zap.kind === SPIT ? [p, r, d] : mine ? ['#fff', '#8be9ff', '#3b8fc0'] : ['#fff', '#ff9d7a', '#d8402f'];
+    if (zap.kind === SPIT) {
+      pen.fillStyle = d;
+      pen.fillRect(x - 3, y - 2, 6, 4);
+      pen.fillRect(x - 2, y - 3, 4, 6);
+      pen.fillStyle = r;
+      pen.fillRect(x - 2, y - 2, 4, 4);
+      pen.fillStyle = p;
+      pen.fillRect(x - 1, y - 2, 2, 2);
+      return;
+    }
+    const size = zap.kind === STRONG ? 3 : 2;
+    for (let i = 4; i >= 0; i--) {
+      pen.fillStyle = colors[Math.ceil(i / 2)];
+      pen.fillRect(Math.round(x - Math.cos(angle) * i * 1.4 - 1), Math.round(y - Math.sin(angle) * i * 1.4 - 1), size, size);
+    }
+  }
+
+  #drawWeather(pen: CanvasRenderingContext2D, width: number, height: number, now: number) {
+    const { color, fall, drift, count } = THEMES[this.planet].weather;
+    const time = now / 1000;
+    pen.fillStyle = color;
+    for (let i = 0; i < count; i++) {
+      const speed = 0.6 + ((i * 37) % 10) / 12;
+      const wrapTo = (n: number, size: number) => ((n % size) + size) % size;
+      const x = wrapTo(i * 97 + Math.sin(time * 0.7 + i) * drift - this.#left, width);
+      const y = wrapTo(i * 61 + time * fall * speed - this.#top, height);
+      // Only under the open sky
+      const column = Math.floor(wrapX(this.#left + x) / TILE);
+      if (this.#top + y > this.#world.ground[column] * TILE) continue;
+      pen.fillRect(Math.round(x), Math.round(y), i % 4 ? 1 : 2, i % 4 ? 1 : 2);
+    }
+  }
+
+  #drawBars(pen: CanvasRenderingContext2D) {
+    const bar = (x: number, y: number, width: number, share: number, color: string) => {
+      pen.fillStyle = OUTLINE;
+      pen.fillRect(x - width / 2 - 1, y - 1, width + 2, 4);
+      pen.fillStyle = color;
+      pen.fillRect(x - width / 2, y, Math.round(width * Math.max(0, share)), 2);
+    };
+    for (const mob of this.#mobs) {
+      const { hp } = MOBS[mob.type];
+      if (mob.hp >= hp) continue;
+      const wide = mob.type === GUARDIAN ? 34 : 12;
+      bar(this.#sx(mob.x), this.#sy(mob.y - mob.height) - 7, wide, mob.hp / hp, '#e5304a');
+    }
+    const { pilot } = this;
+    if (this.phase === 'foot' && pilot.respawn <= 0 && pilot.fuel < this.#tank * 0.98) {
+      bar(this.#sx(pilot.x), this.#sy(pilot.y) + 4, 12, pilot.fuel / this.#tank, '#8be9ff');
+    }
+  }
+
+  #pointer(pen: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, tint: Tint) {
+    if (x > 4 && x < width - 4 && y > 4 && y < height - 4) return null;
+    const [dx, dy] = [x - width / 2, y - height / 2];
+    // Below the hearts and slots at the top
+    const room = dy < 0 ? height / 2 - 42 : height / 2 - 9;
+    const fit = Math.min((width / 2 - 9) / Math.abs(dx || 1), room / Math.abs(dy || 1));
+    const at = { x: width / 2 + dx * fit, y: height / 2 + dy * fit };
+    // Not behind the buttons on touch screens
+    if (touch() && at.x > width - 88 && at.y > height - 125) at.x = width - 118;
+    putArrow(pen, at.x, at.y, Math.atan2(dy, dx), tint);
+    return at;
+  }
+
+  /** The way to the ship, the relic and other players, then crystals and relics */
+  #drawGuides(pen: CanvasRenderingContext2D, width: number, height: number, guides: Guide[]) {
+    const world = this.#world;
+    const guide = ([spot, tint, name]: Guide) => {
+      const at = this.#pointer(pen, this.#sx(spot.x), this.#sy(spot.y), width, height, tint);
+      if (!at) return;
+      const meters = Math.round(Math.hypot(deltaX(this.pilot.x, spot.x), spot.y - this.pilot.y) / TILE);
+      const x = Math.min(width - 28, Math.max(28, at.x));
+      const y = at.y > height / 2 ? at.y - 9 : at.y + 14;
+      this.#host.label(`${name} ${meters} m`, x, y, 17, tint.light);
+    };
+    if (this.phase === 'foot') {
+      if (!this.relics.has(this.planet)) guides.unshift([{ x: world.relic.x, y: world.relic.y - 12 }, GOLD, 'Relic']);
+      guides.unshift([{ x: this.shipX, y: this.#shipY - 14 }, this.#host.tint(), 'Ship']);
+    }
+    guides.forEach(guide);
+    putGem(pen, 11, 32);
+    this.#host.label(String(this.crystals), 22 + String(this.crystals).length, 35, 20, '#d6fff4');
+    PLANETS.forEach((_, i) => {
+      const x = width - 13 - (PLANETS.length - 1 - i) * 12;
+      putSlot(pen, x - 5.5, 19, 11);
+      if (this.relics.has(i)) putRelic(pen, i, x, 25);
+    });
+  }
+}

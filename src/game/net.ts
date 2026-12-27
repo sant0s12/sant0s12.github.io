@@ -3,6 +3,10 @@ import { gameConfig } from './config';
 import { punchingConnection, stunServers } from './punch';
 import { useRelays } from './relays';
 import { createTunnelKey, tunnelInterval } from './tunnel';
+import {
+  MAX_DUG, packMobs, packPilot, parseDug, parseMobEnd, parseMobs, parsePilot, parseZap,
+  type Mob, type RemoteMob, type RemotePilot, type RemoteZap,
+} from './planets';
 import { cleanText, parseCrates, parseLaunch, parseRocketEnd, type Launch, parseShot, parseState, rateLimiter, type RemoteState } from './sim';
 
 export const NAME_LENGTH = 20;
@@ -23,6 +27,14 @@ type Handlers = {
   crates(rounds: number[]): void;
   /** Our own rounds, for players who just joined. */
   crateRounds(): number[];
+  /** Like `state`, but for players who are on a planet. */
+  pilot(id: string, pilot: RemotePilot): void;
+  zap(id: string, zap: RemoteZap): void;
+  dug(planet: number, blocks: number[]): void;
+  /** All blocks that are gone, for players who just joined. */
+  allDug(): { planet: number; blocks: number[] }[];
+  mobs(id: string, planet: number, mobs: RemoteMob[]): void;
+  mobEnd(id: string, end: { planet: number; id: number; type: number; x: number; y: number }): void;
   /** Round trip in milliseconds. */
   latency(id: string, ms: number): void;
   attempts(count: number): void;
@@ -78,8 +90,13 @@ export async function connect(name: string, on: Handlers) {
   const launches = room.makeAction<(number | string)[]>('rocket');
   const rocketEnds = room.makeAction<(number | string | boolean)[]>('rocketend');
   const crates = room.makeAction<number[]>('crates');
+  const pilots = room.makeAction<number[]>('pilot');
+  const zaps = room.makeAction<number[]>('zap');
+  const digs = room.makeAction<number[]>('dug');
+  const mobs = room.makeAction<number[]>('mobs');
+  const mobEnds = room.makeAction<number[]>('mobend');
 
-  type Limits = Record<'chat' | 'shot' | 'rocket' | 'crates', (n: number) => boolean>;
+  type Limits = Record<'chat' | 'shot' | 'rocket' | 'crates' | 'zap' | 'dug' | 'mobs', (n: number) => boolean>;
   const limits = new Map<string, Limits>();
   const allow = (id: string, kind: keyof Limits) => {
     let limit = limits.get(id);
@@ -89,6 +106,9 @@ export async function connect(name: string, on: Handlers) {
         shot: rateLimiter(12, 1000),
         rocket: rateLimiter(8, 5000),
         crates: rateLimiter(10, 5000),
+        zap: rateLimiter(45, 1000),
+        dug: rateLimiter(80, 3000),
+        mobs: rateLimiter(30, 1000),
       };
       limits.set(id, limit);
     }
@@ -125,12 +145,33 @@ export async function connect(name: string, on: Handlers) {
     const rounds = parseCrates(data);
     if (rounds && allow(peerId, 'crates')) on.crates(rounds);
   });
+  pilots.onMessage((data, { peerId }) => {
+    const pilot = parsePilot(data);
+    if (pilot) on.pilot(peerId, pilot);
+  });
+  zaps.onMessage((data, { peerId }) => {
+    const zap = parseZap(data);
+    if (zap && allow(peerId, 'zap')) on.zap(peerId, zap);
+  });
+  digs.onMessage((data, { peerId }) => {
+    const dug = parseDug(data);
+    if (dug && allow(peerId, 'dug')) on.dug(dug.planet, dug.blocks);
+  });
+  mobs.onMessage((data, { peerId }) => {
+    const update = parseMobs(data);
+    if (update && allow(peerId, 'mobs')) on.mobs(peerId, update.planet, update.mobs);
+  });
+  mobEnds.onMessage((data, { peerId }) => {
+    const end = parseMobEnd(data);
+    if (end && allow(peerId, 'mobs')) on.mobEnd(peerId, end);
+  });
   room.onPeerJoin(({ peerId, userId }) => {
     // Trystero has already checked that the peer owns the key behind userId.
     on.join(peerId, hostId !== '' && userId === hostId, isRelayed(peerId));
     void measure(peerId);
     names.send(name, { target: peerId }).catch(ignore);
     crates.send(on.crateRounds(), { target: peerId }).catch(ignore);
+    for (const { planet, blocks } of on.allDug()) sendDug(planet, blocks, { target: peerId });
   });
   room.onPeerLeave(({ peerId }) => {
     limits.delete(peerId);
@@ -140,17 +181,27 @@ export async function connect(name: string, on: Handlers) {
 
   const isRelayed = (peerId: string) =>
     (room.getPeers()[peerId]?.connection as { relayed?: boolean } | null)?.relayed === true;
-  let lastRelayed = 0;
-  /** Relays get fewer updates than direct connections. */
-  const sendState = (state: number[]) => {
-    const relayed: string[] = [];
-    const direct: string[] = [];
-    for (const id of Object.keys(room.getPeers())) (isRelayed(id) ? relayed : direct).push(id);
-    if (direct.length) states.send(state, { target: direct }).catch(ignore);
-    const now = performance.now();
-    if (!relayed.length || now - lastRelayed < tunnelInterval()) return;
-    lastRelayed = now;
-    states.send(state, { target: relayed }).catch(ignore);
+  type Sender = { send(data: number[], options: { target: string[] }): Promise<unknown> };
+  /** Relays get fewer updates than direct connections: one every `pause` times their normal interval. */
+  const paced = (pause: number) => {
+    let lastRelayed = 0;
+    return (action: Sender, data: number[]) => {
+      const relayed: string[] = [];
+      const direct: string[] = [];
+      for (const id of Object.keys(room.getPeers())) (isRelayed(id) ? relayed : direct).push(id);
+      if (direct.length) action.send(data, { target: direct }).catch(ignore);
+      const now = performance.now();
+      if (!relayed.length || now - lastRelayed < tunnelInterval() * pause) return;
+      lastRelayed = now;
+      action.send(data, { target: relayed }).catch(ignore);
+    };
+  };
+  const sendPosition = paced(1);
+  const sendCreatures = paced(2);
+  const sendDug = (planet: number, blocks: number[], options?: { target: string }) => {
+    for (let i = 0; i < blocks.length; i += MAX_DUG) {
+      digs.send([planet, ...blocks.slice(i, i + MAX_DUG)], options).catch(ignore);
+    }
   };
 
   /** Round trip to every player. Slow enough not to bother the relays. */
@@ -166,7 +217,14 @@ export async function connect(name: string, on: Handlers) {
   return {
     selfId,
     selfIsHost,
-    sendState,
+    sendState: (state: number[]) => sendPosition(states, state),
+    sendPilot: (pilot: RemotePilot) => sendPosition(pilots, packPilot(pilot)),
+    sendZap: ({ planet, x, y, angle, kind }: RemoteZap) =>
+      void zaps.send([planet, Math.round(x), Math.round(y), Math.round(angle * 1000) / 1000, kind]).catch(ignore),
+    sendDug: (planet: number, blocks: number[]) => sendDug(planet, blocks),
+    sendMobs: (planet: number, list: Mob[]) => sendCreatures(mobs, packMobs(planet, list)),
+    sendMobEnd: (planet: number, id: number, type: number, x: number, y: number) =>
+      void mobEnds.send([planet, id, type, Math.round(x), Math.round(y)]).catch(ignore),
     sendShot: (x: number, y: number, angle: number) => void shots.send([x, y, angle]).catch(ignore),
     sendDeath: (killer: string) => void deaths.send(killer).catch(ignore),
     sendLaunch: ({ id, x, y, angle, target }: Launch) =>

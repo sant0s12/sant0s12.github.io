@@ -32,6 +32,11 @@ import Base from "@/layouts/Base.astro";
         </div>
         <p>Players connect directly, so others in the arena can see your IP address. If that fails, encrypted messages go through public relays.</p>
       </form>
+      <div id="actions">
+        <button type="button" id="action" tabindex="-1" hidden></button>
+        <button type="button" id="shop-open" tabindex="-1" hidden></button>
+      </div>
+      <div id="shop" aria-label="Workshop" hidden></div>
       <button type="button" id="rocket" tabindex="-1" hidden>Rocket</button>
       <button type="button" id="fire" tabindex="-1">Fire</button>
     </div>
@@ -62,6 +67,15 @@ import Base from "@/layouts/Base.astro";
   </p>
   <p class="help">
     Fly over the crates to pick things up. Lightning gives you a short speed boost, and a heart repairs two hearts of damage. The more you get hit, the more of your ship breaks: first a wing, then an engine. Rockets chase the nearest opponent when you launch them, and you can carry three. A red rocket is after you: dodge it or shoot it down.
+  </p>
+  <p class="help">
+    Fly over one of the four planets to land on it (<kbd>F</kbd> on a keyboard). On foot you can run, use a jetpack, dig through rock, and fight whoever is there. Creatures, ore and chests give crystals, which you spend in the workshop at your ship (<kbd>Q</kbd>). Deep below, a Guardian protects a relic. Find all four and your ship turns to gold.
+  </p>
+  <p class="help keyboard">
+    On planets, aim and shoot with the mouse, or use the arrow keys and <kbd>Space</kbd>. Hold <kbd>↓</kbd> and shoot to dig down. Rockets become bombs.
+  </p>
+  <p class="help touch">
+    On planets, push sideways to walk and up to jump and fly. Fire shoots where you push, or at the closest enemy if you don't. Rockets become bombs.
   </p>
   <p class="help">
     Missed me? Write to me on <a href="https://linkedin.com/in/diegodelossantosgausi">LinkedIn</a>.
@@ -358,6 +372,63 @@ import Base from "@/layouts/Base.astro";
     background: #1f8a70;
     opacity: 0.9;
     touch-action: none;
+  }
+
+  #actions {
+    position: absolute;
+    top: 4.6rem;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 0.4rem;
+    white-space: nowrap;
+  }
+
+  #game #action {
+    background: #b4641f;
+  }
+
+  #shop {
+    position: absolute;
+    z-index: 1;
+    top: 8rem;
+    left: 50%;
+    transform: translateX(-50%);
+    display: grid;
+    gap: 0.25rem;
+    width: min(19rem, calc(100% - 1.5rem));
+    max-height: calc(100% - 8.5rem);
+    padding: 0.5rem;
+    overflow-y: auto;
+    touch-action: pan-y;
+    background: var(--background);
+    box-shadow:
+      0 0 0 var(--edge) var(--border),
+      inset 0 0 0 var(--edge) #6a7fd6;
+  }
+
+  #game #shop button {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    padding: 0.2rem 0.7rem;
+    line-height: 1.1;
+    text-align: left;
+  }
+
+  #game #shop button:disabled {
+    color: var(--text-muted);
+    background: #343c78;
+    cursor: default;
+  }
+
+  #shop small {
+    grid-column: 1 / -1;
+    font-size: 1.05rem;
+    color: #d5daf8;
+  }
+
+  #shop button span {
+    color: #7df0dc;
   }
 
   #game .chat {

@@ -226,9 +226,11 @@ export type RemoteState = Pick<Ship, 'x' | 'y' | 'vx' | 'vy' | 'angle' | 'hp' | 
   shielded: boolean;
   boosting: boolean;
   weakSide: number;
+  /** Has found every relic */
+  golden: boolean;
 };
 
-export const packState = (s: Ship): number[] => [
+export const packState = (s: Ship, golden = false): number[] => [
   Math.round(s.x * 10) / 10,
   Math.round(s.y * 10) / 10,
   Math.round(s.vx),
@@ -236,7 +238,7 @@ export const packState = (s: Ship): number[] => [
   Math.round(s.angle * 1000) / 1000,
   s.hp,
   s.kills,
-  (s.thrusting ? 1 : 0) | (s.shield > 0 ? 2 : 0) | (s.boost > 0 ? 4 : 0) | (s.weakSide > 0 ? 8 : 0),
+  (s.thrusting ? 1 : 0) | (s.shield > 0 ? 2 : 0) | (s.boost > 0 ? 4 : 0) | (s.weakSide > 0 ? 8 : 0) | (golden ? 16 : 0),
 ];
 
 export function parseState(data: unknown): RemoteState | null {
@@ -254,6 +256,7 @@ export function parseState(data: unknown): RemoteState | null {
     shielded: (flags & 2) !== 0,
     boosting: (flags & 4) !== 0,
     weakSide: (flags & 8) !== 0 ? 1 : -1,
+    golden: (flags & 16) !== 0,
   };
 }
 
