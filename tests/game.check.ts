@@ -3,19 +3,27 @@ import { classifyNetwork, guessPorts, sharedSalt } from '../src/game/punch.ts';
 import { goodRelays, inOrder, packBundle, unpackBundle } from '../src/game/tunnel.ts';
 import { parsePublicAddress, parseSwarmOffer } from '../src/game/swarm.ts';
 import {
+  CRATES,
   MAX_HP,
   WORLD,
   cleanText,
+  crateSpot,
   delta,
   hits,
   makeBullet,
+  makeRocket,
   packState,
+  parseCrates,
+  parseLaunch,
+  parseRocketEnd,
   parseShot,
   parseState,
   rateLimiter,
   spawnShip,
   stepBullet,
+  stepRocket,
   stepShip,
+  touches,
 } from '../src/game/sim.ts';
 
 // The world wraps, and distances take the short way round.
@@ -49,7 +57,7 @@ for (const bad of [null, {}, [], [1, 2], Array(8).fill('x'), Array(8).fill(NaN),
 }
 const wild = parseState([-5, 1e9, 1e9, -1e9, 99, 500, -3, 0])!;
 assert.ok(wild.x >= 0 && wild.x < WORLD && wild.y >= 0 && wild.y < WORLD);
-assert.ok(wild.vx < 400 && wild.hp === MAX_HP && wild.kills === 0);
+assert.ok(wild.vx <= 560 && wild.hp === MAX_HP && wild.kills === 0);
 
 assert.equal(cleanText('  hi\n\u202Ethere  ', 20), 'hi there');
 assert.equal(cleanText('x'.repeat(50), 10).length, 10);
@@ -82,6 +90,47 @@ const safari = 'v=0\r\na=ice-ufrag:ef\r\na=ice-pwd:gh\r\n';
 const firefox = 'v=0\r\na=ice-pwd:cd\r\na=ice-ufrag:ab\r\n';
 assert.equal(sharedSalt(chrome, safari), sharedSalt(safari, firefox));
 assert.notEqual(sharedSalt(chrome, safari), sharedSalt(chrome, chrome));
+
+// A rocket turns around and catches a ship that sits still, even across the edge of the world,
+// but can't catch up with one that flies away (until that one has gone around the world).
+const chase = (vx: number, angle: number, seconds: number) => {
+  const rocket = makeRocket({ id: 1, target: 'b', x: 1500, y: 800, angle }, 'a');
+  const prey = { x: 200, y: 800 };
+  for (let i = 0; i < seconds * 60 && rocket.life > 0; i++) {
+    prey.x = (prey.x + vx / 60) % WORLD;
+    stepRocket(rocket, prey, 1 / 60);
+    if (touches(rocket, prey, 21)) return true;
+  }
+  return false;
+};
+assert.equal(chase(0, Math.PI, 7), true);
+assert.equal(chase(330, 0, 3), false);
+// A boost makes a ship faster, and wears off.
+const racer = spawnShip();
+const go = { turn: 0, thrust: 1, fire: false, heading: null };
+const topSpeed = (seconds: number) => {
+  for (let i = 0; i < seconds * 60; i++) stepShip(racer, go, 1 / 60, 'a');
+  return Math.hypot(racer.vx, racer.vy);
+};
+const normal = topSpeed(5);
+racer.boost = 4;
+assert.ok(topSpeed(3) > normal * 1.5);
+assert.equal(parseState(packState(racer))?.boosting, true);
+assert.ok(topSpeed(4) < normal * 1.05);
+// Crates move somewhere else every round, spread over the whole world.
+const spots = Array.from({ length: 400 }, (_, i) => crateSpot(i % CRATES, i));
+assert.ok(spots.every((p) => p.x >= 0 && p.x < WORLD && p.y >= 0 && p.y < WORLD));
+for (const quarter of [0, 1, 2, 3]) {
+  const share = spots.filter((p) => (p.x < WORLD / 2 ? 0 : 1) + (p.y < WORLD / 2 ? 0 : 2) === quarter).length;
+  assert.ok(share > 60 && share < 140, `quarter ${quarter} has ${share}`);
+}
+assert.deepEqual(parseLaunch([1, 5, 6, 0, 'b']), { id: 1, x: 5, y: 6, angle: 0, target: 'b' });
+for (const bad of [null, [1, 5, 6, 0], [1, NaN, 6, 0, 'b'], [1, 5, 6, 0, 7], [1, 5, 6, 0, 'x'.repeat(65)]]) {
+  assert.equal(parseLaunch(bad), null);
+}
+assert.equal(parseCrates(Array(CRATES).fill(1.5)), null);
+assert.equal(parseCrates([1]), null);
+assert.equal(parseRocketEnd(['a', 1, 'yes']), null);
 
 // Tunnel bundles survive a round trip, and come out once and in order.
 const bundle = unpackBundle(packBundle(7, 1, 5, [new Uint8Array([1, 2]), new Uint8Array()]))!;

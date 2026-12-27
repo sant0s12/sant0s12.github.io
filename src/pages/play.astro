@@ -32,6 +32,7 @@ import Base from "@/layouts/Base.astro";
         </div>
         <p>Players connect directly, so others in the arena can see your IP address. If that fails, encrypted messages go through public relays.</p>
       </form>
+      <button type="button" id="rocket" tabindex="-1" hidden>Rocket</button>
       <button type="button" id="fire" tabindex="-1">Fire</button>
     </div>
 
@@ -53,11 +54,14 @@ import Base from "@/layouts/Base.astro";
   </div>
 
   <p class="help keyboard">
-    <kbd>←</kbd> <kbd>→</kbd> turn, <kbd>↑</kbd> thrust, <kbd>Space</kbd> fire, <kbd>Enter</kbd> chat,{" "}
+    <kbd>←</kbd> <kbd>→</kbd> turn, <kbd>↑</kbd> thrust, <kbd>Space</kbd> fire, <kbd>E</kbd> rocket, <kbd>Enter</kbd> chat,{" "}
     <kbd>Esc</kbd> back to the ship. WASD works too.
   </p>
   <p class="help touch">
     Drag anywhere in the arena to steer. A light push aims, a firm push also thrusts. Hold Fire to shoot.
+  </p>
+  <p class="help">
+    Fly over the dashed circles to pick things up. Arrows give you a short speed boost. Rockets chase the nearest opponent when you launch them, and you can carry three. A red rocket is after you: dodge it or shoot it down.
   </p>
   <p class="help">
     Missed me? Write to me on <a href="https://linkedin.com/in/diegodelossantosgausi">LinkedIn</a>.
@@ -290,6 +294,18 @@ import Base from "@/layouts/Base.astro";
     touch-action: none;
   }
 
+  #game #rocket {
+    position: absolute;
+    right: 1.25rem;
+    bottom: 1.5rem;
+    border-radius: 999px;
+    color: var(--background);
+    background: var(--primary);
+    border-color: var(--primary);
+    opacity: 0.9;
+    touch-action: none;
+  }
+
   #game #fire.pressed {
     color: var(--background);
     background: var(--primary);
@@ -369,6 +385,10 @@ import Base from "@/layouts/Base.astro";
 
     #game.playing #fire {
       display: block;
+    }
+
+    #game.playing #rocket {
+      bottom: 7.5rem;
     }
 
     html.in-arena,

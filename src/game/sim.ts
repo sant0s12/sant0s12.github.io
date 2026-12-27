@@ -9,10 +9,27 @@ export const FIRE_COOLDOWN = 0.22;
 export const RESPAWN_TIME = 2;
 export const SHIELD_TIME = 1.5;
 
+export const MAX_ROCKETS = 3;
+export const ROCKET_DAMAGE = 3;
+export const ROCKET_RADIUS = 11;
+/** The first ones hold rockets, the rest boosts. */
+export const ROCKET_CRATES = 5;
+export const CRATES = 8;
+export const CRATE_RADIUS = 14;
+export const CRATE_DELAY = 10;
+export const BOOST_TIME = 4;
+
+/** Slower and less agile than a ship, so it can be dodged. */
+const ROCKET_SPEED = 285;
+const ROCKET_TURN = 2.3;
+const ROCKET_LIFE = 7;
+
 const TURN_SPEED = 4.4;
 const THRUST = 380;
 const DRAG = 0.55;
 const MAX_SPEED = 330;
+const BOOST_THRUST = 2.2;
+const BOOST_SPEED = 560;
 
 export type Ship = {
   x: number;
@@ -26,6 +43,8 @@ export type Ship = {
   shield: number;
   respawn: number;
   cooldown: number;
+  /** Seconds of boost left. */
+  boost: number;
 };
 
 export type Bullet = { x: number; y: number; vx: number; vy: number; life: number; owner: string };
@@ -55,6 +74,7 @@ export function spawnShip(kills = 0, random = Math.random): Ship {
     shield: SHIELD_TIME,
     respawn: 0,
     cooldown: 0,
+    boost: 0,
   };
 }
 
@@ -62,6 +82,7 @@ export function spawnShip(kills = 0, random = Math.random): Ship {
 export function stepShip(ship: Ship, input: Controls, dt: number, owner: string): Bullet | null {
   ship.shield = Math.max(0, ship.shield - dt);
   ship.cooldown = Math.max(0, ship.cooldown - dt);
+  ship.boost = Math.max(0, ship.boost - dt);
 
   const turn =
     input.heading === null
@@ -69,12 +90,15 @@ export function stepShip(ship: Ship, input: Controls, dt: number, owner: string)
       : clamp(angleDelta(ship.angle, input.heading), -TURN_SPEED * 1.6 * dt, TURN_SPEED * 1.6 * dt);
   ship.angle = angleDelta(0, ship.angle + turn);
   ship.thrusting = input.thrust > 0;
-  ship.vx += Math.cos(ship.angle) * THRUST * input.thrust * dt;
-  ship.vy += Math.sin(ship.angle) * THRUST * input.thrust * dt;
+  const thrust = THRUST * input.thrust * (ship.boost > 0 ? BOOST_THRUST : 1);
+  ship.vx += Math.cos(ship.angle) * thrust * dt;
+  ship.vy += Math.sin(ship.angle) * thrust * dt;
 
   const drag = Math.exp(-DRAG * dt);
   const speed = Math.hypot(ship.vx, ship.vy);
-  const scale = drag * (speed > MAX_SPEED ? MAX_SPEED / speed : 1);
+  const limit = ship.boost > 0 ? BOOST_SPEED : MAX_SPEED;
+  // Slows down gently when a boost runs out.
+  const scale = drag * (speed > limit ? Math.max(limit / speed, Math.exp(-3 * dt)) : 1);
   ship.vx *= scale;
   ship.vy *= scale;
   ship.x = wrap(ship.x + ship.vx * dt);
@@ -106,11 +130,46 @@ export function stepBullet(bullet: Bullet, dt: number) {
 }
 
 /** Checks the whole path of the last step, so point-blank shots can't skip past a ship. */
-export function hits(bullet: Bullet, x: number, y: number, dt: number) {
+export function hits(bullet: Bullet, x: number, y: number, dt: number, radius = SHIP_RADIUS) {
   const dx = delta(bullet.x, x);
   const dy = delta(bullet.y, y);
   const back = clamp(-(dx * bullet.vx + dy * bullet.vy) / BULLET_SPEED ** 2, 0, dt);
-  return Math.hypot(dx + bullet.vx * back, dy + bullet.vy * back) < SHIP_RADIUS + 3;
+  return Math.hypot(dx + bullet.vx * back, dy + bullet.vy * back) < radius + 3;
+}
+
+// ── Rockets ─────────────────────────────────────────────────────────────────
+
+/** `target` is the ID of the ship it chases, or empty if there was none. */
+export type Rocket = { id: number; owner: string; target: string; x: number; y: number; angle: number; life: number };
+export type Launch = Pick<Rocket, 'id' | 'target' | 'x' | 'y' | 'angle'>;
+
+export const makeRocket = (launch: Launch, owner: string): Rocket => ({ ...launch, owner, life: ROCKET_LIFE });
+
+export function stepRocket(rocket: Rocket, target: { x: number; y: number } | null, dt: number) {
+  if (target) {
+    const aim = Math.atan2(delta(rocket.y, target.y), delta(rocket.x, target.x));
+    rocket.angle = angleDelta(0, rocket.angle + clamp(angleDelta(rocket.angle, aim), -ROCKET_TURN * dt, ROCKET_TURN * dt));
+  }
+  rocket.x = wrap(rocket.x + Math.cos(rocket.angle) * ROCKET_SPEED * dt);
+  rocket.y = wrap(rocket.y + Math.sin(rocket.angle) * ROCKET_SPEED * dt);
+  rocket.life -= dt;
+}
+
+export const touches = (a: { x: number; y: number }, b: { x: number; y: number }, reach: number) =>
+  Math.hypot(delta(a.x, b.x), delta(a.y, b.y)) < reach;
+
+/**
+ * Where a crate is. Each crate moves to its next spot when somebody takes it,
+ * and everyone works out the same spots without a server.
+ */
+export function crateSpot(crate: number, round: number) {
+  const random = (salt: number) => {
+    let n = Math.imul(crate * 7919 + round * 104729 + salt, 2654435761) >>> 0;
+    n = Math.imul(n ^ (n >>> 15), 2246822519) >>> 0;
+    n = Math.imul(n ^ (n >>> 13), 3266489917) >>> 0;
+    return ((n ^ (n >>> 16)) >>> 0) / 2 ** 32;
+  };
+  return { x: random(1) * WORLD, y: random(2) * WORLD };
 }
 
 /** A beatable opponent: leads its aim a little, wobbles, and fires in bursts. */
@@ -135,6 +194,7 @@ const finite = (value: unknown): value is number => typeof value === 'number' &&
 
 export type RemoteState = Pick<Ship, 'x' | 'y' | 'vx' | 'vy' | 'angle' | 'hp' | 'kills' | 'thrusting'> & {
   shielded: boolean;
+  boosting: boolean;
 };
 
 export const packState = (s: Ship): number[] => [
@@ -145,7 +205,7 @@ export const packState = (s: Ship): number[] => [
   Math.round(s.angle * 1000) / 1000,
   s.hp,
   s.kills,
-  (s.thrusting ? 1 : 0) | (s.shield > 0 ? 2 : 0),
+  (s.thrusting ? 1 : 0) | (s.shield > 0 ? 2 : 0) | (s.boost > 0 ? 4 : 0),
 ];
 
 export function parseState(data: unknown): RemoteState | null {
@@ -154,13 +214,14 @@ export function parseState(data: unknown): RemoteState | null {
   return {
     x: wrap(x),
     y: wrap(y),
-    vx: clamp(vx, -MAX_SPEED, MAX_SPEED),
-    vy: clamp(vy, -MAX_SPEED, MAX_SPEED),
+    vx: clamp(vx, -BOOST_SPEED, BOOST_SPEED),
+    vy: clamp(vy, -BOOST_SPEED, BOOST_SPEED),
     angle: angleDelta(0, angle),
     hp: clamp(Math.round(hp), 0, MAX_HP),
     kills: clamp(Math.round(kills), 0, 9999),
     thrusting: (flags & 1) !== 0,
     shielded: (flags & 2) !== 0,
+    boosting: (flags & 4) !== 0,
   };
 }
 
@@ -168,6 +229,27 @@ export function parseShot(data: unknown): { x: number; y: number; angle: number 
   if (!Array.isArray(data) || data.length !== 3 || !data.every(finite)) return null;
   const [x, y, angle] = data as number[];
   return { x: wrap(x), y: wrap(y), angle };
+}
+
+export function parseLaunch(data: unknown): Launch | null {
+  if (!Array.isArray(data) || data.length !== 5) return null;
+  const [id, x, y, angle, target] = data;
+  if (![id, x, y, angle].every(finite) || typeof target !== 'string' || target.length > 64) return null;
+  return { id, target, x: wrap(x), y: wrap(y), angle: angleDelta(0, angle) };
+}
+
+/** Which round every crate is in. */
+export function parseCrates(data: unknown): number[] | null {
+  if (!Array.isArray(data) || data.length !== CRATES) return null;
+  return data.every((n) => Number.isInteger(n) && n >= 0 && n < 1e6) ? data : null;
+}
+
+/** How a rocket ended: which one, and whether it was shot down. */
+export function parseRocketEnd(data: unknown): { owner: string; id: number; shotDown: boolean } | null {
+  if (!Array.isArray(data) || data.length !== 3) return null;
+  const [owner, id, shotDown] = data;
+  if (typeof owner !== 'string' || !finite(id) || typeof shotDown !== 'boolean') return null;
+  return { owner, id, shotDown };
 }
 
 /** One line of text without control or direction-changing characters. */

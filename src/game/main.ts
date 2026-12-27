@@ -2,23 +2,36 @@ import { diagnostics } from './relays';
 import { alertOwner, connect, relayOnly, getHostKey, setHostKey, type Connection } from './net';
 import { checkNetwork } from './punch';
 import {
+  BOOST_TIME,
+  CRATES,
+  CRATE_DELAY,
+  CRATE_RADIUS,
   MAX_HP,
+  MAX_ROCKETS,
+  ROCKET_CRATES,
+  ROCKET_DAMAGE,
+  ROCKET_RADIUS,
   RESPAWN_TIME,
   SHIP_RADIUS,
   WORLD,
   botControls,
   cleanText,
+  crateSpot,
   delta,
   hits,
   makeBullet,
+  makeRocket,
   packState,
   spawnShip,
   stepBullet,
+  stepRocket,
   stepShip,
+  touches,
   wrap,
   type Bullet,
   type Controls,
   type RemoteState,
+  type Rocket,
   type Ship,
 } from './sim';
 
@@ -41,6 +54,7 @@ const chatLog = $('chat-log');
 const chatForm = $<HTMLFormElement>('chat-form');
 const chatInput = $<HTMLInputElement>('chat-input');
 const fireButton = $('fire');
+const rocketButton = $('rocket');
 
 const BOT = 'bot';
 const SEND_INTERVAL = 1000 / 20;
@@ -59,6 +73,14 @@ let bot: Ship | null = null;
 let botKills = 0;
 let bullets: Bullet[] = [];
 let sparks: Spark[] = [];
+let rockets: Rocket[] = [];
+let carried = 0;
+let launched = 0;
+let botRocketIn = 0;
+let rocketHintShown = false;
+let boostHintShown = false;
+/** `wait` is the time until the crate shows up at its new spot. */
+let crates: { round: number; wait: number }[] = [];
 let players = new Map<string, Player>();
 let lastFrame = 0;
 let lastSend = 0;
@@ -178,6 +200,13 @@ async function start(online: boolean) {
   botKills = 0;
   bullets = [];
   sparks = [];
+  rockets = [];
+  carried = 0;
+  botRocketIn = 6;
+  rocketHintShown = false;
+  boostHintShown = false;
+  // Everyone moves to the highest round, so players who meet agree on the spots.
+  crates = Array.from({ length: CRATES }, () => ({ round: Math.floor(Math.random() * 1000), wait: 0 }));
   players = new Map();
   attempts = 0;
   chatLog.replaceChildren();
@@ -241,6 +270,26 @@ async function start(online: boolean) {
         addLine(text, player);
         notifyHiddenTab();
       },
+      launch(id, launch) {
+        if (active() && players.has(id)) rockets.push(makeRocket(launch, id));
+      },
+      rocketEnd(id, end) {
+        // Only the player a rocket was chasing knows how it ended.
+        const rocket = rockets.find((r) => r.owner === end.owner && r.id === end.id && r.target === id);
+        if (!active() || !rocket) return;
+        rocket.life = 0;
+        explode(rocket.x, rocket.y, 12);
+        if (end.shotDown && rocket.owner === selfId) addLine(`${nameOf(id)} destroyed your rocket`);
+      },
+      crates(rounds) {
+        if (!active()) return;
+        rounds.forEach((round, i) => {
+          if (round <= crates[i].round) return;
+          // One round ahead means somebody just took it.
+          crates[i] = { round, wait: round === crates[i].round + 1 ? CRATE_DELAY : 0 };
+        });
+      },
+      crateRounds: () => crates.map((crate) => crate.round),
       latency(id, ms) {
         const player = players.get(id);
         if (active() && player) player.latency = ms;
@@ -264,7 +313,7 @@ async function start(online: boolean) {
     if (!active()) return opened.leave();
     connection = opened;
     selfId = opened.selfId;
-    for (const bullet of bullets) if (bullet.owner === 'me') bullet.owner = selfId;
+    for (const flying of [...bullets, ...rockets]) if (flying.owner === 'me') flying.owner = selfId;
     if (!opened.selfIsHost) {
       alertOwner();
       addLine("I just got a ping that you're here. If I don't show up, write to me on LinkedIn.");
@@ -353,6 +402,9 @@ addEventListener('keydown', (event) => {
   } else if (GAME_KEYS.has(event.code)) {
     event.preventDefault();
     keys.add(event.code);
+  } else if (event.code === 'KeyE' && !event.repeat) {
+    event.preventDefault();
+    launchRocket();
   }
 });
 // Phones can't hover, so a tap shows the latency too.
@@ -368,7 +420,7 @@ chatInput.addEventListener('focus', releaseControls);
 
 stage.addEventListener('pointerdown', (event) => {
   if (!playing || event.pointerType === 'mouse' || stick.pointer !== -1) return;
-  if (event.target === fireButton) return;
+  if (event.target === fireButton || event.target === rocketButton) return;
   event.preventDefault();
   chatInput.blur(); // closes the on-screen keyboard
   const box = stage.getBoundingClientRect();
@@ -402,6 +454,10 @@ const releaseFire = (event: PointerEvent) => {
 };
 fireButton.addEventListener('pointerup', releaseFire);
 fireButton.addEventListener('pointercancel', releaseFire);
+rocketButton.addEventListener('pointerdown', (event) => {
+  event.preventDefault();
+  launchRocket();
+});
 // iOS ignores touch-action for some gestures and long presses.
 stage.addEventListener('touchstart', (event) => playing && event.preventDefault(), { passive: false });
 stage.addEventListener('contextmenu', (event) => playing && event.preventDefault());
@@ -425,6 +481,109 @@ function remotePosition(player: Player, now: number) {
 
 function shoot(bullet: Bullet | null) {
   if (bullet) bullets.push(bullet);
+}
+
+/** Ships that can be chased, by ID. */
+function shipAt(id: string, now: number): { x: number; y: number } | null {
+  if (id === selfId || id === 'me') return ship.respawn <= 0 ? ship : null;
+  if (id === BOT) return bot && bot.respawn <= 0 ? bot : null;
+  const player = players.get(id);
+  return player && isHere(player, now) && player.state!.hp > 0 ? remotePosition(player, now) : null;
+}
+
+function launchRocket() {
+  if (!playing || carried === 0 || ship.respawn > 0) return;
+  carried -= 1;
+  ship.shield = 0;
+  const now = performance.now();
+  let target = '';
+  let nearest = Infinity;
+  for (const id of [BOT, ...players.keys()]) {
+    const at = shipAt(id, now);
+    if (!at) continue;
+    const distance = Math.hypot(delta(ship.x, at.x), delta(ship.y, at.y));
+    if (distance < nearest) [nearest, target] = [distance, id];
+  }
+  const rocket = makeRocket({ id: ++launched, target, x: ship.x, y: ship.y, angle: ship.angle }, selfId);
+  rockets.push(rocket);
+  connection?.sendLaunch(rocket);
+}
+
+function damageShip(amount: number, owner: string, how: string) {
+  if (ship.shield > 0) return;
+  ship.hp -= amount;
+  if (ship.hp > 0) return;
+  ship.hp = 0;
+  explode(ship.x, ship.y);
+  ship.respawn = RESPAWN_TIME;
+  ship.thrusting = false;
+  carried = 0;
+  if (owner === BOT) botKills += 1;
+  connection?.sendDeath(owner);
+  addLine(`${nameOf(owner)}${how}`);
+}
+
+function damageBot(amount: number) {
+  if (!bot || bot.shield > 0) return;
+  bot.hp -= amount;
+  if (bot.hp > 0) return;
+  explode(bot.x, bot.y);
+  bot.respawn = RESPAWN_TIME;
+  ship.kills += 1;
+  addLine('You shot down the bot');
+}
+
+function updateCrates(dt: number) {
+  crates.forEach((crate, i) => {
+    if (crate.wait > 0) {
+      crate.wait -= dt;
+      return;
+    }
+    const isRocket = i < ROCKET_CRATES;
+    if (ship.respawn > 0 || (isRocket && carried >= MAX_ROCKETS)) return;
+    if (!touches(ship, crateSpot(i, crate.round), SHIP_RADIUS + CRATE_RADIUS)) return;
+    if (isRocket) carried += 1;
+    else ship.boost = BOOST_TIME;
+    crate.round += 1;
+    crate.wait = CRATE_DELAY;
+    connection?.sendCrates(crates.map(({ round }) => round));
+    if (!isRocket) {
+      if (!boostHintShown) addLine('Boost! You fly much faster for a few seconds.');
+      boostHintShown = true;
+      return;
+    }
+    if (rocketHintShown) return;
+    rocketHintShown = true;
+    const touch = matchMedia('(pointer: coarse)').matches;
+    addLine(`You picked up a rocket. ${touch ? 'Tap Rocket' : 'Press E'} to launch it.`);
+  });
+}
+
+function updateRockets(dt: number, now: number) {
+  for (const rocket of rockets) {
+    const target = shipAt(rocket.target, now);
+    stepRocket(rocket, target, dt);
+    if (Math.random() < dt * 40) {
+      sparks.push({ x: rocket.x, y: rocket.y, vx: Math.random() * 40 - 20, vy: Math.random() * 40 - 20, life: 0.45 });
+    }
+    // Like bullets: whoever is chased decides, based on what they see.
+    const mine = rocket.target === selfId;
+    if (!mine && rocket.target !== BOT) continue;
+    const shot = bullets.find(
+      (bullet) => bullet.owner !== rocket.owner && bullet.life > 0 && hits(bullet, rocket.x, rocket.y, dt, ROCKET_RADIUS),
+    );
+    const impact = target !== null && touches(rocket, target, SHIP_RADIUS + 6);
+    if (!shot && !impact) continue;
+    if (shot) shot.life = 0;
+    rocket.life = 0;
+    explode(rocket.x, rocket.y, 12);
+    if (mine) connection?.sendRocketEnd(rocket.owner, rocket.id, Boolean(shot));
+    if (shot) {
+      addLine(mine ? 'You destroyed a rocket' : 'The bot destroyed your rocket');
+    } else if (mine) damageShip(ROCKET_DAMAGE, rocket.owner, "'s rocket got you");
+    else damageBot(ROCKET_DAMAGE);
+  }
+  rockets = rockets.filter((rocket) => rocket.life > 0);
 }
 
 function update(dt: number, now: number) {
@@ -452,36 +611,29 @@ function update(dt: number, now: number) {
       const idle: Controls = { turn: 0.3, thrust: 0.3, fire: false, heading: null };
       const input = ship.respawn > 0 ? idle : botControls(bot, ship, now / 1000);
       shoot(stepShip(bot, input, dt, BOT));
+      botRocketIn -= dt;
+      if (botRocketIn <= 0 && ship.respawn <= 0) {
+        botRocketIn = 9 + Math.random() * 5;
+        rockets.push(makeRocket({ id: ++launched, target: selfId, x: bot.x, y: bot.y, angle: bot.angle }, BOT));
+      }
     }
   }
 
+  updateCrates(dt);
+  for (const bullet of bullets) stepBullet(bullet, dt);
+  updateRockets(dt, now);
+
   for (const bullet of bullets) {
-    stepBullet(bullet, dt);
+    if (bullet.life <= 0) continue;
     // Everyone decides hits on their own ship, so what you dodge on screen misses you.
     if (bullet.owner !== selfId && ship.respawn <= 0 && hits(bullet, ship.x, ship.y, dt)) {
       bullet.life = 0;
       explode(bullet.x, bullet.y, 5);
-      if (ship.shield > 0) continue;
-      ship.hp -= 1;
-      if (ship.hp <= 0) {
-        explode(ship.x, ship.y);
-        ship.respawn = RESPAWN_TIME;
-        ship.thrusting = false;
-        if (bullet.owner === BOT) botKills += 1;
-        connection?.sendDeath(bullet.owner);
-        addLine(`${nameOf(bullet.owner)} shot you down`);
-      }
+      damageShip(1, bullet.owner, ' shot you down');
     } else if (bullet.owner !== BOT && bot && bot.respawn <= 0 && hits(bullet, bot.x, bot.y, dt)) {
       bullet.life = 0;
       explode(bullet.x, bullet.y, 5);
-      if (bot.shield > 0) continue;
-      bot.hp -= 1;
-      if (bot.hp <= 0) {
-        explode(bot.x, bot.y);
-        bot.respawn = RESPAWN_TIME;
-        ship.kills += 1;
-        addLine('You shot down the bot');
-      }
+      damageBot(1);
     } else {
       for (const [id, player] of players) {
         if (bullet.owner === id || !isHere(player, now) || player.state!.hp <= 0) continue;
@@ -510,6 +662,8 @@ function update(dt: number, now: number) {
     lastHud = now;
     updateHud(now);
   }
+  rocketButton.hidden = carried === 0;
+  rocketButton.textContent = carried > 1 ? `Rocket ×${carried}` : 'Rocket';
 }
 
 function frame(now: number) {
@@ -526,7 +680,7 @@ function frame(now: number) {
 let width = 0;
 let height = 0;
 let zoom = 1;
-let colors = { ink: '#000', muted: '#888', accent: '#6046ff', dark: false };
+let colors = { ink: '#000', muted: '#888', accent: '#6046ff', danger: '#d1242f', boost: '#b45309', dark: false };
 
 const stars = Array.from({ length: 130 }, () => ({
   x: Math.random() * WORLD,
@@ -547,6 +701,8 @@ function readColors() {
     ink: read('--foreground'),
     muted: read('--text-muted'),
     accent: read('--primary'),
+    danger: read('--background') === '#141413' ? '#ff6b6b' : '#d1242f',
+    boost: read('--background') === '#141413' ? '#f5a524' : '#b45309',
     dark: read('--background') === '#141413',
   };
 }
@@ -568,7 +724,7 @@ const toScreen = (x: number, y: number) => ({
   y: height / 2 + delta(ship.y, y) * zoom,
 });
 
-type Drawable = { angle: number; hp: number; thrusting: boolean };
+type Drawable = { angle: number; hp: number; thrusting: boolean; boost?: number; boosting?: boolean };
 
 function drawShip(at: { x: number; y: number }, look: Drawable, color: string, shielded: boolean, name = '') {
   const size = Math.max(SHIP_RADIUS * zoom, 9);
@@ -587,9 +743,11 @@ function drawShip(at: { x: number; y: number }, look: Drawable, color: string, s
   ctx.closePath();
   ctx.stroke();
   if (look.thrusting) {
+    const boosting = look.boosting || (look.boost ?? 0) > 0;
+    if (boosting) ctx.strokeStyle = colors.boost;
     ctx.beginPath();
     ctx.moveTo(-size * 0.7, size * 0.35);
-    ctx.lineTo(-size * (1.2 + Math.random() * 0.6), 0);
+    ctx.lineTo(-size * (1.2 + Math.random() * 0.6) * (boosting ? 1.8 : 1), 0);
     ctx.lineTo(-size * 0.7, -size * 0.35);
     ctx.stroke();
   }
@@ -615,6 +773,51 @@ function drawShip(at: { x: number; y: number }, look: Drawable, color: string, s
     ctx.fillText(name, 0, -size * 1.9);
   }
   ctx.restore();
+}
+
+function rocketShape(size: number) {
+  ctx.beginPath();
+  ctx.moveTo(size, 0);
+  ctx.quadraticCurveTo(size * 0.5, -size * 0.4, -size * 0.5, -size * 0.32);
+  ctx.lineTo(-size, -size * 0.7);
+  ctx.lineTo(-size * 0.75, 0);
+  ctx.lineTo(-size, size * 0.7);
+  ctx.lineTo(-size * 0.5, size * 0.32);
+  ctx.quadraticCurveTo(size * 0.5, size * 0.4, size, 0);
+  ctx.closePath();
+}
+
+function drawRocket(at: { x: number; y: number }, angle: number, size: number, color: string) {
+  ctx.save();
+  ctx.translate(at.x, at.y);
+  ctx.rotate(angle);
+  ctx.fillStyle = color;
+  rocketShape(size);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawCrate(at: { x: number; y: number }, now: number, isRocket: boolean) {
+  const size = Math.max(CRATE_RADIUS * zoom, 10);
+  const color = isRocket ? colors.accent : colors.boost;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([4, 4]);
+  ctx.lineDashOffset = now / 80;
+  ctx.beginPath();
+  ctx.arc(at.x, at.y, size * 1.25, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  if (isRocket) return drawRocket(at, -Math.PI / 4, size * 0.7, color);
+  // Two chevrons
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  for (const x of [-0.45, 0.1]) {
+    ctx.moveTo(at.x + size * x, at.y - size * 0.45);
+    ctx.lineTo(at.x + size * (x + 0.4), at.y);
+    ctx.lineTo(at.x + size * x, at.y + size * 0.45);
+  }
+  ctx.stroke();
 }
 
 /** Arrow at the edge of the view that points to an opponent outside it. */
@@ -663,6 +866,18 @@ function draw(now: number) {
   }
   ctx.globalAlpha = 1;
 
+  crates.forEach((crate, i) => {
+    const spot = crateSpot(i, crate.round);
+    if (crate.wait <= 0) drawCrate(toScreen(spot.x, spot.y), now, i < ROCKET_CRATES);
+  });
+  for (const rocket of rockets) {
+    const at = toScreen(rocket.x, rocket.y);
+    const danger = rocket.target === selfId;
+    const color = danger ? colors.danger : rocket.owner === selfId ? colors.accent : colors.muted;
+    drawRocket(at, rocket.angle, Math.max(ROCKET_RADIUS * zoom, 9), color);
+    if (danger) drawPointer(at, color);
+  }
+
   if (bot && bot.respawn <= 0) {
     const at = toScreen(bot.x, bot.y);
     drawShip(at, bot, colors.muted, bot.shield > 0, 'Bot');
@@ -678,6 +893,18 @@ function draw(now: number) {
   }
   if (ship.respawn <= 0) {
     drawShip({ x: width / 2, y: height / 2 }, ship, colors.accent, ship.shield > 0);
+    const size = Math.max(SHIP_RADIUS * zoom, 9);
+    if (ship.boost > 0) {
+      // Shrinks as the boost runs out
+      ctx.strokeStyle = colors.boost;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(width / 2, height / 2, size * 2.6, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2 * ship.boost) / BOOST_TIME);
+      ctx.stroke();
+    }
+    for (let i = 0; i < carried; i++) {
+      drawRocket({ x: width / 2 + (i - (carried - 1) / 2) * 15, y: height / 2 + size * 1.9 + 14 }, -Math.PI / 2, 6, colors.accent);
+    }
   } else {
     ctx.fillStyle = colors.ink;
     ctx.font = '600 18px "Geist Sans", sans-serif';

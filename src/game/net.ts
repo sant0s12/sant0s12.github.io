@@ -3,7 +3,7 @@ import { gameConfig } from './config';
 import { punchingConnection, stunServers } from './punch';
 import { useRelays } from './relays';
 import { createTunnelKey, tunnelInterval } from './tunnel';
-import { cleanText, parseShot, parseState, rateLimiter, type RemoteState } from './sim';
+import { cleanText, parseCrates, parseLaunch, parseRocketEnd, type Launch, parseShot, parseState, rateLimiter, type RemoteState } from './sim';
 
 export const NAME_LENGTH = 20;
 export const CHAT_LENGTH = 240;
@@ -18,6 +18,11 @@ type Handlers = {
   death(id: string, killer: string): void;
   chat(id: string, text: string): void;
   /** How many players we have found but not reached yet. */
+  launch(id: string, launch: Launch): void;
+  rocketEnd(id: string, end: { owner: string; id: number; shotDown: boolean }): void;
+  crates(rounds: number[]): void;
+  /** Our own rounds, for players who just joined. */
+  crateRounds(): number[];
   /** Round trip in milliseconds. */
   latency(id: string, ms: number): void;
   attempts(count: number): void;
@@ -70,11 +75,23 @@ export async function connect(name: string, on: Handlers) {
   const shots = room.makeAction<number[]>('shot');
   const deaths = room.makeAction<string>('death');
   const chats = room.makeAction<string>('chat');
+  const launches = room.makeAction<(number | string)[]>('rocket');
+  const rocketEnds = room.makeAction<(number | string | boolean)[]>('rocketend');
+  const crates = room.makeAction<number[]>('crates');
 
-  const limits = new Map<string, { chat: (n: number) => boolean; shot: (n: number) => boolean }>();
-  const allow = (id: string, kind: 'chat' | 'shot') => {
+  type Limits = Record<'chat' | 'shot' | 'rocket' | 'crates', (n: number) => boolean>;
+  const limits = new Map<string, Limits>();
+  const allow = (id: string, kind: keyof Limits) => {
     let limit = limits.get(id);
-    if (!limit) limits.set(id, (limit = { chat: rateLimiter(6, 6000), shot: rateLimiter(12, 1000) }));
+    if (!limit) {
+      limit = {
+        chat: rateLimiter(6, 6000),
+        shot: rateLimiter(12, 1000),
+        rocket: rateLimiter(8, 5000),
+        crates: rateLimiter(10, 5000),
+      };
+      limits.set(id, limit);
+    }
     return limit[kind](performance.now());
   };
 
@@ -96,11 +113,24 @@ export async function connect(name: string, on: Handlers) {
     const text = cleanText(data, CHAT_LENGTH);
     if (text && allow(peerId, 'chat')) on.chat(peerId, text);
   });
+  launches.onMessage((data, { peerId }) => {
+    const launch = parseLaunch(data);
+    if (launch && allow(peerId, 'rocket')) on.launch(peerId, launch);
+  });
+  rocketEnds.onMessage((data, { peerId }) => {
+    const end = parseRocketEnd(data);
+    if (end && allow(peerId, 'shot')) on.rocketEnd(peerId, end);
+  });
+  crates.onMessage((data, { peerId }) => {
+    const rounds = parseCrates(data);
+    if (rounds && allow(peerId, 'crates')) on.crates(rounds);
+  });
   room.onPeerJoin(({ peerId, userId }) => {
     // Trystero has already checked that the peer owns the key behind userId.
     on.join(peerId, hostId !== '' && userId === hostId, isRelayed(peerId));
     void measure(peerId);
     names.send(name, { target: peerId }).catch(ignore);
+    crates.send(on.crateRounds(), { target: peerId }).catch(ignore);
   });
   room.onPeerLeave(({ peerId }) => {
     limits.delete(peerId);
@@ -139,6 +169,11 @@ export async function connect(name: string, on: Handlers) {
     sendState,
     sendShot: (x: number, y: number, angle: number) => void shots.send([x, y, angle]).catch(ignore),
     sendDeath: (killer: string) => void deaths.send(killer).catch(ignore),
+    sendLaunch: ({ id, x, y, angle, target }: Launch) =>
+      void launches.send([id, Math.round(x), Math.round(y), angle, target]).catch(ignore),
+    sendRocketEnd: (owner: string, id: number, shotDown: boolean) =>
+      void rocketEnds.send([owner, id, shotDown]).catch(ignore),
+    sendCrates: (rounds: number[]) => void crates.send(rounds).catch(ignore),
     sendChat: (text: string) => void chats.send(text).catch(ignore),
     leave: () => {
       clearInterval(measuring);
