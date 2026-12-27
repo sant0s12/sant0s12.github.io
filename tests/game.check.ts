@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { classifyNetwork, guessPorts } from '../src/game/punch.ts';
+import { classifyNetwork, guessPorts, sharedSalt } from '../src/game/punch.ts';
 import { goodRelays, inOrder, packBundle, unpackBundle } from '../src/game/tunnel.ts';
 import { parsePublicAddress, parseSwarmOffer } from '../src/game/swarm.ts';
 import {
@@ -75,6 +75,13 @@ assert.equal(kindOf(found('192.168.1.4', 5000, 'host'), found('fd00::1', 5000, '
 assert.equal(kindOf(found('203.0.113.5', 5000, 'host')), 'open');
 assert.equal(kindOf(found('203.0.113.5', 5000, 'srflx'), found('203.0.113.5', 5001, 'srflx')), 'strict');
 assert.deepEqual(classifyNetwork([found('2a02:1210::5', 5000, 'host')]), { kind: 'open', ipv6: true });
+
+// Both sides agree on the salt, although Firefox orders the lines differently.
+const chrome = 'v=0\r\na=ice-ufrag:ab\r\na=ice-pwd:cd\r\na=ice-options:trickle\r\n';
+const safari = 'v=0\r\na=ice-ufrag:ef\r\na=ice-pwd:gh\r\n';
+const firefox = 'v=0\r\na=ice-pwd:cd\r\na=ice-ufrag:ab\r\n';
+assert.equal(sharedSalt(chrome, safari), sharedSalt(safari, firefox));
+assert.notEqual(sharedSalt(chrome, safari), sharedSalt(chrome, chrome));
 
 // Tunnel bundles survive a round trip, and come out once and in order.
 const bundle = unpackBundle(packBundle(7, 1, 5, [new Uint8Array([1, 2]), new Uint8Array()]))!;

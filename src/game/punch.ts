@@ -280,14 +280,12 @@ export function punchingConnection(certificate: RTCCertificate, tunnelKey: Tunne
     #startTunnel() {
       this.#timer = undefined;
       if (this.#tunnel || this.#channel.attached || this.#ended) return;
-      const [local, remote] = [super.localDescription?.sdp ?? '', super.remoteDescription?.sdp ?? ''];
-      const credentials = (sdp: string) => sdp.match(/a=ice-(?:ufrag|pwd):\S+/g)?.join() ?? '';
       if (!this.#theirKey) return this.dispatchEvent(new Event('connectionstatechange'));
       this.#tunnel = new Tunnel({
         relays,
         own: tunnelKey,
         theirPublicKey: this.#theirKey,
-        salt: [credentials(local), credentials(remote)].sort().join('|'),
+        salt: sharedSalt(super.localDescription?.sdp ?? '', super.remoteDescription?.sdp ?? ''),
         onOpen: (tunnel) => this.#use(tunnel),
         onGiveUp: () => {
           this.#tunnel = null;
@@ -342,6 +340,15 @@ export function punchingConnection(certificate: RTCCertificate, tunnelKey: Tunne
       void this.#swarm?.receive(offer);
     }
   };
+}
+
+/**
+ * The same text on both sides of a connection. Browsers write these lines in
+ * different orders (Firefox puts the password first), so the order can't matter.
+ */
+export function sharedSalt(local: string, remote: string) {
+  const lines = `${local}\n${remote}`.match(/a=ice-(?:ufrag|pwd):\S+/g) ?? [];
+  return [...new Set(lines)].sort().join('|');
 }
 
 const withKey = (description: RTCSessionDescription | null, key: string) =>
