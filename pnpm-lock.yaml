@@ -20,6 +20,9 @@ importers:
       '@astrojs/sitemap':
         specifier: ^3.7.5
         version: 3.7.5
+      '@noble/secp256k1':
+        specifier: ^3.3.0
+        version: 3.3.0
       astro:
         specifier: ^7.4.12
         version: 7.4.12(@types/node@24.13.3)(esbuild@0.28.2)(yaml@2.9.1)

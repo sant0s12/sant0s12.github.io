@@ -152,8 +152,11 @@ async function start(online: boolean) {
   try {
     const active = () => session === current;
     const opened = await connect(selfName, {
-      join(id, isHost) {
+      join(id, isHost, relayed) {
         if (!active()) return;
+        if (relayed) {
+          addLine("Your networks block a direct connection, so this runs over public relays, encrypted. Expect some lag.");
+        }
         players.set(id, { name: 'Someone', isHost, hue: hueOf(id), state: null, seen: 0 });
         notifyHiddenTab();
       },
@@ -201,7 +204,7 @@ async function start(online: boolean) {
         if (error.code === 'peer-connect-failed' && !peerProblemShown) {
           peerProblemShown = true;
           addLine(
-            "Someone is here, but your networks block a direct connection. If either of you is on mobile data or a VPN, try Wi-Fi without the VPN.",
+            "Someone is here, but we couldn't connect you, even through relays. Reloading or another network may help.",
           );
         }
       },
@@ -221,18 +224,12 @@ async function start(online: boolean) {
   }
 }
 
-/** Tells players when their own network is the problem. /play?debug always shows the result. */
+/** Shows how reachable this device is, at /play?debug. */
 async function reportNetwork(active: () => boolean) {
+  if (!new URLSearchParams(location.search).has('debug')) return;
   const network = await checkNetwork().catch(() => null);
   if (!network || !active()) return;
-  if (network.kind === 'strict') {
-    addLine('Your network makes direct connections hard. If nobody can reach you, try another Wi-Fi.');
-  } else if (network.kind === 'blocked') {
-    addLine('Your network seems to block direct connections. You can still fight the bot.');
-  }
-  if (new URLSearchParams(location.search).has('debug')) {
-    addLine(`Network check: ${network.kind}, IPv6 ${network.ipv6 ? 'yes' : 'no'} (${network.details})`);
-  }
+  addLine(`Network check: ${network.kind}, IPv6 ${network.ipv6 ? 'yes' : 'no'} (${network.details})`);
 }
 
 function leave() {

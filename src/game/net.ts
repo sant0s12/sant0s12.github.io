@@ -1,6 +1,7 @@
 import type { RoomError } from 'trystero';
 import { gameConfig } from './config';
 import { punchingConnection, stunServers } from './punch';
+import { createTunnelKey, tunnelInterval } from './tunnel';
 import { cleanText, parseShot, parseState, rateLimiter, type RemoteState } from './sim';
 
 export const NAME_LENGTH = 20;
@@ -8,7 +9,7 @@ export const CHAT_LENGTH = 240;
 const HOST_KEY = 'play-host-key';
 
 type Handlers = {
-  join(id: string, isHost: boolean): void;
+  join(id: string, isHost: boolean, relayed: boolean): void;
   leave(id: string): void;
   name(id: string, name: string): void;
   state(id: string, state: RemoteState): void;
@@ -24,7 +25,7 @@ const ignore = () => {};
 
 /** Loaded on demand, so nobody downloads the networking code without joining. */
 export async function connect(name: string, on: Handlers) {
-  const { joinRoom, importUserIdentity } = await import('trystero');
+  const { joinRoom, getRelaySockets, importUserIdentity } = await import('trystero');
   const { appId, roomId, maxPlayers, hostId, turn } = gameConfig;
 
   // Only the host keeps an identity. Visitors get a new one on every visit.
@@ -37,17 +38,20 @@ export async function connect(name: string, on: Handlers) {
     namedCurve: 'P-256',
   } as EcKeyGenParams);
 
+  const relays: string[] = [];
   const room = joinRoom(
     {
       appId,
       identity,
       maxUsers: maxPlayers,
       rtcConfig: { iceServers: stunServers },
-      rtcPolyfill: punchingConnection(certificate, on.attempts),
+      rtcPolyfill: punchingConnection(certificate, await createTunnelKey(), relays, on.attempts),
       turnConfig: turn,
     },
     roomId,
   );
+  // Filled before any player can connect. Both sides get the same list, in the same order.
+  relays.push(...Object.keys(getRelaySockets()).sort());
   const names = room.makeAction<string>('name');
   const states = room.makeAction<number[]>('state');
   const shots = room.makeAction<number[]>('shot');
@@ -81,7 +85,7 @@ export async function connect(name: string, on: Handlers) {
   });
   room.onPeerJoin(({ peerId, userId }) => {
     // Trystero has already checked that the peer owns the key behind userId.
-    on.join(peerId, hostId !== '' && userId === hostId);
+    on.join(peerId, hostId !== '' && userId === hostId, isRelayed(peerId));
     names.send(name, { target: peerId }).catch(ignore);
   });
   room.onPeerLeave(({ peerId }) => {
@@ -90,12 +94,27 @@ export async function connect(name: string, on: Handlers) {
   });
   room.onError(on.error);
 
+  const isRelayed = (peerId: string) =>
+    (room.getPeers()[peerId]?.connection as { relayed?: boolean } | null)?.relayed === true;
+  let lastRelayed = 0;
+  /** Relays get fewer updates than direct connections. */
+  const sendState = (state: number[]) => {
+    const relayed: string[] = [];
+    const direct: string[] = [];
+    for (const id of Object.keys(room.getPeers())) (isRelayed(id) ? relayed : direct).push(id);
+    if (direct.length) states.send(state, { target: direct }).catch(ignore);
+    const now = performance.now();
+    if (!relayed.length || now - lastRelayed < tunnelInterval()) return;
+    lastRelayed = now;
+    states.send(state, { target: relayed }).catch(ignore);
+  };
+
   const { peerId: selfId } = await room.getSelf();
 
   return {
     selfId,
     selfIsHost,
-    sendState: (state: number[]) => void states.send(state).catch(ignore),
+    sendState,
     sendShot: (x: number, y: number, angle: number) => void shots.send([x, y, angle]).catch(ignore),
     sendDeath: (killer: string) => void deaths.send(killer).catch(ignore),
     sendChat: (text: string) => void chats.send(text).catch(ignore),
