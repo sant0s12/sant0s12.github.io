@@ -25,6 +25,9 @@ type Handlers = {
 
 const ignore = () => {};
 
+/** For testing: /play?relay never connects directly. */
+export const relayOnly = new URLSearchParams(location.search).has('relay');
+
 /** Loaded on demand, so nobody downloads the networking code without joining. */
 export async function connect(name: string, on: Handlers) {
   const { joinRoom, getRelaySockets, importUserIdentity } = await import('trystero');
@@ -46,7 +49,7 @@ export async function connect(name: string, on: Handlers) {
       appId,
       identity,
       maxUsers: maxPlayers,
-      rtcConfig: { iceServers: stunServers },
+      rtcConfig: { iceServers: stunServers, iceTransportPolicy: relayOnly ? 'relay' : 'all' },
       rtcPolyfill: punchingConnection(certificate, await createTunnelKey(), relays, on.attempts),
       turnConfig: turn,
     },

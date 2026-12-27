@@ -131,10 +131,12 @@ export function punchingConnection(certificate: RTCCertificate, tunnelKey: Tunne
     #timer: ReturnType<typeof setTimeout> | undefined;
     #ended = false;
     #theirKey = '';
+    #relayOnly: boolean;
     #tunnel: Tunnel | null = null;
 
     constructor(config?: RTCConfiguration) {
       super({ ...config, certificates: [certificate] });
+      this.#relayOnly = config?.iceTransportPolicy === 'relay';
 
       // Hide a failed first connection while the swarm may still get through.
       const state = <T extends string>(real: () => T, winner: (pc: RTCPeerConnection) => T, trying: T) => () => {
@@ -204,7 +206,9 @@ export function punchingConnection(certificate: RTCCertificate, tunnelKey: Tunne
       if (this.#channel.attached || this.#ended) return;
       track(this, true);
       for (const line of sdp.split('\n')) this.#look(line);
-      this.#timer ??= setTimeout(() => this.#considerSwarm(), HEAD_START);
+      this.#timer ??= this.#relayOnly
+        ? setTimeout(() => this.#skipToTunnel(), 300)
+        : setTimeout(() => this.#considerSwarm(), HEAD_START);
     }
 
     async addIceCandidate(candidate?: RTCIceCandidateInit | null) {
@@ -254,6 +258,12 @@ export function punchingConnection(certificate: RTCCertificate, tunnelKey: Tunne
       }
     }
 
+    /** The tunnel needs both descriptions, and the answering side sets its own a bit later. */
+    #skipToTunnel() {
+      if (this.signalingState === 'stable') this.#startTunnel();
+      else this.#timer = setTimeout(() => this.#skipToTunnel(), 300);
+    }
+
     #considerSwarm() {
       if (isStrict(this.#local) !== isStrict(this.#remote)) this.#startSwarm();
       if (!this.#swarmActive) this.#timer = setTimeout(() => this.#startTunnel(), PATIENCE);
@@ -261,6 +271,7 @@ export function punchingConnection(certificate: RTCCertificate, tunnelKey: Tunne
 
     /** Only runs once the direct ways have failed. */
     #startTunnel() {
+      this.#timer = undefined;
       if (this.#tunnel || this.#channel.attached || this.#ended) return;
       const [local, remote] = [super.localDescription?.sdp ?? '', super.remoteDescription?.sdp ?? ''];
       const credentials = (sdp: string) => sdp.match(/a=ice-(?:ufrag|pwd):\S+/g)?.join() ?? '';
@@ -273,6 +284,7 @@ export function punchingConnection(certificate: RTCCertificate, tunnelKey: Tunne
         onOpen: (tunnel) => this.#use(tunnel),
         onGiveUp: () => {
           this.#tunnel = null;
+          if (!this.#ended) this.dispatchEvent(new Event('connectionstatechange'));
         },
       });    }
 
