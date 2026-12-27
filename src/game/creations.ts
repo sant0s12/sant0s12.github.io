@@ -97,7 +97,7 @@ export type Gadget = GadgetNumbers & {
 export function gadgetCost(gadget: GadgetNumbers & { trail: string }) {
   const { damage, size, homing, blast, push, bounce, count, split, speed, life, trail } = gadget;
   const each = damage * 2 + size * 0.4 + homing + blast * 1.5 + push * 0.3 + bounce * 0.3;
-  return round(each * (1 + (count - 1) * 0.35 + split * 0.3) + speed * 0.4 + life * 0.4 + (trail ? 2 : 0));
+  return round(each * (1 + (count - 1) * 0.4 + split * 0.3) + speed * 0.4 + life * 0.4 + (trail ? 2 : 0));
 }
 export const gadgetBudget = (reload: number, wild: boolean) => (wild ? 1000 : round(8 + reload * 1.5));
 
@@ -229,7 +229,7 @@ export function parseMade(input: unknown, wild: boolean, places: number, cells: 
         if (!Array.isArray(data.signs) || data.signs.length > MAX_SIGNS) return null;
         const signs = data.signs.map((sign: Data): Sign | null => {
           const text = words(sign?.text, SIGN_LENGTH);
-          return text && whole(sign.planet, places) && whole(sign.cell, cells) ? { planet: sign.planet, cell: sign.cell, text, by: words(sign.by, 20) } : null;
+          return text && whole(sign.planet, places) && whole(sign.cell, cells) ? { planet: sign.planet, cell: sign.cell, text, by: '' } : null;
         });
         return { kind: 'signs', signs: signs.filter((sign) => sign !== null), fresh: data.fresh === true };
       }

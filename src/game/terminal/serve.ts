@@ -2,14 +2,14 @@
 import './page.ts';
 import '../main.ts';
 import { randomBytes } from 'node:crypto';
-import { rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Starfolly, Held } from '../agent.ts';
 import { addressFile } from './home.ts';
-import { checkSteps, describe, parsePress, tellEvents, type Step } from './words.ts';
+import { checkSteps, describe, parseMaking, parsePress, tellEvents, type Step } from './words.ts';
 
 const { starfolly } = globalThis as unknown as { starfolly: Starfolly };
 
@@ -24,6 +24,23 @@ const NO_ROCKET = "You can't right now. Crates in space and the workshop have ro
 const NO_SALE = "You can't buy that. You need to be at your ship and have enough crystals.";
 const NOT_SENT = "Couldn't send that. Chat only works online.";
 const NO_COOP = "That didn't work. Is that player here, and does the answer fit?";
+
+const NO_GADGET = 'Your gadget is still reloading, or you have none. Make one with gadget.';
+
+/** What agents make up. Each says what happened, or throws the reason why not. */
+const MAKE: Record<string, (data: Record<string, unknown>) => string> = {
+  ship: (data) => `You fly ${starfolly.ship(data)}.`,
+  gadget: (data) => `You have ${starfolly.gadget(data)}. Use it with "use".`,
+  creature: (data) => `${starfolly.summon(data)} is here.`,
+  build({ rows, dx, dy }) {
+    const { placed, skipped } = starfolly.build(rows, { dx: dx as number, dy: dy as number }) as { placed: number; skipped: number };
+    return `Placed ${placed} blocks.${skipped ? ` ${skipped} had no room.` : ''}`;
+  },
+  sign: ({ text }) => (starfolly.sign(text as string), 'The sign is up.'),
+  announce: ({ text }) => (starfolly.announce(text as string), 'Everybody can see it.'),
+  quest: (data) => (data.title === undefined && data.goals === undefined ? (starfolly.quest(null), 'Your quest is over.') : `${starfolly.quest(data)} started.`),
+  cheat: (data) => (starfolly.cheat(data), 'Done.'),
+};
 
 const playing = () => (starfolly.look() as { playing: boolean }).playing;
 const waitTime = (value: unknown, fallback: number) => (Number(value) > 0 ? Number(value) : fallback);
@@ -51,7 +68,10 @@ async function answer(action: string, input: unknown): Promise<object> {
   // Events stay for the next answer if something didn't work.
   const result = (ok = true, error = '') =>
     ok ? { ok, events: starfolly.news(), view: starfolly.look() } : { ok, error };
+  if (Object.hasOwn(MAKE, action)) return { did: MAKE[action](data), ...result() };
   switch (action) {
+    case 'use':
+      return result(starfolly.use(), NO_GADGET);
     case 'look':
       return result();
     case 'wait':
@@ -80,7 +100,7 @@ async function answer(action: string, input: unknown): Promise<object> {
       starfolly.leave();
       return { ok: true };
     default:
-      return { ok: false, error: `There is no "${action}". There are look, wait, press, hold, act, rocket, buy, say, coop and leave.` };
+      return { ok: false, error: `There is no "${action}". There are look, wait, press, hold, act, rocket, buy, say, coop, use, ${Object.keys(MAKE).join(', ')} and leave.` };
   }
 }
 
@@ -115,12 +135,19 @@ async function command({ args: [name, ...rest], cwd }: { args: string[]; cwd: st
   if (name === 'join') {
     if (playing()) return "You're already in the game. Use leave first to start over.";
     const practice = rest.includes('--practice');
-    await starfolly.join(rest.filter((arg) => arg !== '--practice').join(' '), { practice });
+    const wild = rest.includes('--wild');
+    await starfolly.join(rest.filter((arg) => !arg.startsWith('--')).join(' '), { practice, wild });
     const start = practice ? 'Practice against a bot.' : 'Joined. Finding other players takes up to 20 seconds, so wait a bit.';
     return report(`${start}\nAPI for your own code: ${address}`);
   }
   if (!playing()) return NOT_PLAYING;
+  if (Object.hasOwn(MAKE, name)) {
+    const data = name === 'sign' || name === 'announce' ? { text: rest.join(' ') } : name === 'quest' && rest[0] === 'end' ? {} : parseMaking(rest, (file) => readFileSync(resolve(cwd, file), 'utf8'));
+    return report(MAKE[name](data));
+  }
   switch (name) {
+    case 'use':
+      return tried(starfolly.use(), 'Off it goes.', NO_GADGET);
     case 'look':
       return rest.includes('--json') ? JSON.stringify(starfolly.look()) : report();
     case 'press':

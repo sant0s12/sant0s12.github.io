@@ -5,6 +5,7 @@ import { PLANETS, PLAIN, BOMB, SPIT, COLUMNS } from '../src/game/planets.ts';
 import * as S from '../src/game/sim.ts';
 
 const state = (x: number, y: number, hp = 5) => S.parseState([x, y, 0, 0, 0, hp, 0, 0])!;
+const dig = (index: number) => [{ index, block: 0, changes: 1 }];
 const pilot = (planet: number, x: number, y: number, hp = 5, aboard = false) => ({
   planet, x, y, vx: 0, vy: 0, aim: 0, hp, kills: 0, jetting: false, grounded: true, aboard, golden: false, safe: false, leads: false, shipX: x, shipHeight: 0,
 });
@@ -82,8 +83,8 @@ const pilot = (planet: number, x: number, y: number, hp = 5, aboard = false) => 
   assert.equal(referee.zap('a', { ...zap, kind: SPIT, x: 700 }, true, 300), null);
   for (let i = 0; i < 4; i++) assert.equal(referee.zap('a', { ...zap, kind: BOMB }, false, 400), null);
   assert.equal(referee.zap('a', { ...zap, kind: BOMB }, false, 400), 'throws too many bombs');
-  assert.equal(referee.dig('a', 1, [30 * COLUMNS + 10], 400), null);
-  assert.equal(referee.dig('a', 1, [30 * COLUMNS + 100], 400), 'digs from where it is not');
+  assert.equal(referee.edit('a', 1, dig(30 * COLUMNS + 10), 400), null);
+  assert.equal(referee.edit('a', 1, dig(30 * COLUMNS + 100), 400), 'changes blocks from where it is not');
   assert.equal(referee.ship('a', state(x + 60, y), 1000), null, 'takes off');
   referee.ship('c', state(x + 800, y), 0);
   assert.equal(referee.pilot('c', pilot(1, 50, 200, 5, true), 100), 'lands on a planet from far away');

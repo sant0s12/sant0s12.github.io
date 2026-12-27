@@ -1,5 +1,6 @@
 /** Pixel art, drawn from text grids and a bit of noise, so there are no image files. */
 
+import { COLORS } from './creations';
 import { damageOf, type Pickup } from './sim';
 
 type Palette = Record<string, string>;
@@ -116,7 +117,11 @@ function cached(key: string, angle: number, make: (angle: number) => HTMLCanvasE
   const step = ((Math.round((angle / (Math.PI * 2)) * STEPS) % STEPS) + STEPS) % STEPS;
   const id = `${key} ${step}`;
   let image = cache.get(id);
-  if (!image) cache.set(id, (image = make((step / STEPS) * Math.PI * 2)));
+  if (!image) {
+    // Players keep making new things, so this mustn't grow forever.
+    if (cache.size > 4000) cache.clear();
+    cache.set(id, (image = make((step / STEPS) * Math.PI * 2)));
+  }
   return image;
 }
 
@@ -213,6 +218,40 @@ export function putShip(ctx: Ctx, x: number, y: number, angle: number, tint: Tin
   const image = cached(key, angle, (turned) => renderShip(tint, turned, hp, weakSide));
   ctx.drawImage(image, Math.round(x - image.width / 2), Math.round(y - image.height / 2));
 }
+/** A ship that somebody drew. It loses the same parts as the others. */
+export function putDrawnShip(ctx: Ctx, rows: string[], x: number, y: number, angle: number, hp: number, weakSide: number) {
+  const broken = damageOf(hp);
+  put(ctx, `drawn ${hp} ${weakSide} ${rows.join('/')}`, () => {
+    const middle = (rows.length - 1) / 2;
+    const damaged = rows.map((row, i) => {
+      const side = Math.sign(i - middle);
+      const out = Math.abs(i - middle) / (middle || 1);
+      const lost = broken.bothWings || (broken.wing && side === weakSide);
+      return [...row].map((letter, column) => {
+        if (letter === '.') return letter;
+        const ragged = (column * 7 + i * 3) % 5 < 2 ? 0.1 : 0;
+        if (lost && out > 0.68 - ragged) return '.';
+        if (lost && out > 0.5 - ragged) return 'k';
+        if (broken.engine && side === weakSide && column < row.length * 0.22) return 'k';
+        return hp < 5 && (column * 5 + i * 11) % 37 < 5 - hp ? 'k' : letter;
+      }).join('');
+    });
+    return { rows: damaged, palette: COLORS };
+  }, x, y, angle);
+}
+
+/** Any other drawing, made to fit into `size` pixels */
+export function putPicture(ctx: Ctx, rows: string[], x: number, y: number, angle: number, size: number) {
+  const image = cached(`picture ${rows.join('/')}`, angle, (turned) => render({ rows, palette: COLORS }, turned));
+  const scale = size / Math.max(rows.length, rows[0].length);
+  const [width, height] = [image.width * scale, image.height * scale];
+  ctx.imageSmoothingEnabled = scale < 1;
+  ctx.drawImage(image, Math.round(x - width / 2), Math.round(y - height / 2), Math.round(width), Math.round(height));
+  ctx.imageSmoothingEnabled = false;
+}
+export const putDrawn = (ctx: Ctx, rows: string[], x: number, feet: number, facing: number) =>
+  putSprite(ctx, `made ${rows.join('/')}`, rows, COLORS, x, feet - rows.length / 2, facing);
+
 export const putRocket = (ctx: Ctx, x: number, y: number, angle: number, tint: Tint) =>
   put(ctx, `rocket ${tint.base}`, () => tinted(ROCKET, tint), x, y, angle);
 export const putArrow = (ctx: Ctx, x: number, y: number, angle: number, tint: Tint) =>

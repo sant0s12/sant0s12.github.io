@@ -13,6 +13,7 @@ export const openTopic = (room: string) => `starfolly-${room}`;
 const SILENCE = 20_000;
 const HELLO_EVERY = 5000;
 const COPIES = 2;
+const MOST_AT_ONCE = 30;
 const MAX_CONTENT = 60_000;
 /** Only the newest of these counts. */
 const LATEST = new Set(['state', 'pilot', 'mobs']);
@@ -119,7 +120,7 @@ export class OpenDoor {
   }
 
   async #publish(everywhere: boolean) {
-    const content = JSON.stringify({ player: this.#player, n: ++this.#number, m: this.#queue.splice(0) });
+    const content = JSON.stringify({ player: this.#player, n: ++this.#number, m: this.#queue.splice(0, MOST_AT_ONCE) });
     const event = { pubkey: this.#pubkey, created_at: Math.floor(Date.now() / 1000), kind: OPEN_KIND, tags: [['x', this.#topic]], content };
     const hash = await hashOf(event);
     const id = hex(hash);

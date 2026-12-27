@@ -5,9 +5,10 @@ import { punchingConnection, stunServers } from './punch';
 import { useRelays } from './relays';
 import { createTunnelKey, tunnelInterval } from './tunnel';
 import {
-  MAX_DUG, PLANETS, packMobs, packPilot, parseDug, parseMobEnd, parseMobs, parsePilot, parseZap,
-  type Mob, type RemoteMob, type RemotePilot, type RemoteZap,
+  COLUMNS, MAX_EDITS, PLANETS, ROWS, packEdits, packMobs, packPilot, parseEdits, parseMobEnd, parseMobs, parsePilot, parseZap,
+  type Mob, type RemoteEdit, type RemoteMob, type RemotePilot, type RemoteZap,
 } from './planets';
+import { parseMade, type Made } from './creations';
 import { cleanText, parseCoop, parseCrates, type CoopMessage, parseLaunch, parseRocketEnd, type Launch, parseShot, parseState, rateLimiter, type RemoteState } from './sim';
 
 export const NAME_LENGTH = 20;
@@ -32,9 +33,15 @@ type Handlers = {
   /** Like `state`, but for players who are on a planet. */
   pilot(id: string, pilot: RemotePilot): void;
   zap(id: string, zap: RemoteZap): void;
-  dug(id: string, planet: number, blocks: number[]): void;
-  /** All blocks that are gone, for players who just joined. */
-  allDug(): { planet: number; blocks: number[] }[];
+  edits(id: string, planet: number, edits: RemoteEdit[]): void;
+  /** Everything that changed on planets, for players who just joined. */
+  allEdits(): { planet: number; edits: RemoteEdit[] }[];
+  /** Something they made up: a ship, a creature, a quest */
+  made(id: string, made: Made): void;
+  /** What we made, for players who just joined */
+  introduction(): Made[];
+  /** Somebody uses their gadget. `place` is a planet or -1 for space. */
+  use(id: string, place: number, x: number, y: number, aim: number, target: string): void;
   mobs(id: string, planet: number, mobs: RemoteMob[]): void;
   mobEnd(id: string, end: { planet: number; id: number; type: number; x: number; y: number }): void;
   /** The player is an agent. */
@@ -59,9 +66,10 @@ export const relayStates = () =>
   Object.entries(sockets()).map(([url, socket]) => ({ host: new URL(url).hostname, open: socket.readyState === WebSocket.OPEN }));
 
 /** Loaded on demand, so nobody downloads the networking code without joining. */
-export async function connect(name: string, isAgent: boolean, on: Handlers) {
+export async function connect(name: string, isAgent: boolean, wild: boolean, on: Handlers) {
   const { joinRoom, getRelaySockets, importUserIdentity, setRelayConnectivity } = await import('trystero');
-  const { appId, roomId, maxPlayers, hostId, turn } = gameConfig;
+  const { appId, maxPlayers, hostId, turn } = gameConfig;
+  const roomId = gameConfig.roomId + (wild ? '-wild' : '');
 
   // Only the host keeps an identity. Visitors get a new one on every visit.
   const key = localStorage.getItem(HOST_KEY);
@@ -130,7 +138,7 @@ export async function connect(name: string, isAgent: boolean, on: Handlers) {
     };
   };
 
-  type Limits = Record<'chat' | 'shot' | 'rocket' | 'crates' | 'zap' | 'dug' | 'mobs' | 'coop', (n: number) => boolean>;
+  type Limits = Record<'chat' | 'shot' | 'rocket' | 'crates' | 'zap' | 'edit' | 'make' | 'use' | 'mobs' | 'coop', (n: number) => boolean>;
   const limits = new Map<string, Limits>();
   const allow = (id: string, kind: keyof Limits) => {
     let limit = limits.get(id);
@@ -141,7 +149,9 @@ export async function connect(name: string, isAgent: boolean, on: Handlers) {
         rocket: rateLimiter(8, 5000),
         crates: rateLimiter(10, 5000),
         zap: rateLimiter(45, 1000),
-        dug: rateLimiter(80, 3000),
+        edit: rateLimiter(400, 5000),
+        make: rateLimiter(25, 5000),
+        use: rateLimiter(20, 2000),
         mobs: rateLimiter(30, 1000),
         coop: rateLimiter(6, 10_000),
       };
@@ -188,9 +198,20 @@ export async function connect(name: string, isAgent: boolean, on: Handlers) {
     const zap = parseZap(data);
     if (zap && allow(peerId, 'zap')) on.zap(peerId, zap);
   });
-  const digs = channel('dug', (data, peerId) => {
-    const dug = parseDug(data);
-    if (dug && allow(peerId, 'dug')) on.dug(peerId, dug.planet, dug.blocks);
+  const edits = channel('edit', (data, peerId) => {
+    const update = parseEdits(data);
+    if (update && allow(peerId, 'edit')) on.edits(peerId, update.planet, update.edits);
+  });
+  const making = channel('make', (data, peerId) => {
+    if (!allow(peerId, 'make')) return;
+    const made = parseMade(data, wild, PLANETS.length, COLUMNS * (ROWS - 1));
+    if (made) on.made(peerId, made);
+    else fouls.send('makes something that is not allowed', peerId);
+  });
+  const uses = channel('use', (data, peerId) => {
+    if (!Array.isArray(data) || data.length !== 5 || typeof data[4] !== 'string' || !data.slice(0, 4).every(Number.isFinite)) return;
+    const [place, x, y, aim, target] = data;
+    if (Number.isInteger(place) && place >= -1 && place < PLANETS.length && allow(peerId, 'use')) on.use(peerId, place, x, y, aim, target.slice(0, 64));
   });
   const mobs = channel('mobs', (data, peerId) => {
     const update = parseMobs(data);
@@ -210,12 +231,16 @@ export async function connect(name: string, isAgent: boolean, on: Handlers) {
   const fouls = channel('foul', (data, peerId) => {
     if (allow(peerId, 'chat')) on.foul(peerId, cleanText(data, 100));
   });
+  let left = false;
   const welcome = (peerId: string) => {
     // Before the name, so they know it when they announce us.
     if (isAgent) agents.send(true, peerId);
     names.send(name, peerId);
     crates.send(on.crateRounds(), peerId);
-    for (const { planet, blocks } of on.allDug()) sendDug(planet, blocks, peerId);
+    // Bit by bit, because relays don't take everything at once
+    const parts = on.allEdits().flatMap(({ planet, edits }) => Array.from({ length: Math.ceil(edits.length / MAX_EDITS) }, (_, i) => () => sendEdits(planet, edits.slice(i * MAX_EDITS, (i + 1) * MAX_EDITS), peerId)));
+    parts.forEach((send, i) => setTimeout(() => !left && send(), i * 120));
+    for (const made of on.introduction()) making.send(made, peerId);
   };
   room.onPeerJoin(({ peerId, userId }) => {
     // Trystero has already checked that the peer owns the key behind userId.
@@ -232,8 +257,8 @@ export async function connect(name: string, isAgent: boolean, on: Handlers) {
   const sendPosition = states.paced(1);
   const sendPilot = pilots.paced(1);
   const sendCreatures = mobs.paced(2);
-  const sendDug = (planet: number, blocks: number[], target?: string) => {
-    for (let i = 0; i < blocks.length; i += MAX_DUG) digs.send([planet, ...blocks.slice(i, i + MAX_DUG)], target);
+  const sendEdits = (planet: number, list: RemoteEdit[], target?: string) => {
+    for (let i = 0; i < list.length; i += MAX_EDITS) edits.send(packEdits(planet, list.slice(i, i + MAX_EDITS)), target);
   };
 
   /** Round trip to every player. Slow enough not to bother the relays. */
@@ -262,9 +287,11 @@ export async function connect(name: string, isAgent: boolean, on: Handlers) {
     selfIsHost,
     sendState: (state: number[]) => sendPosition(state),
     sendPilot: (pilot: RemotePilot) => sendPilot(packPilot(pilot)),
-    sendZap: ({ planet, x, y, angle, kind }: RemoteZap) =>
-      zaps.send([planet, Math.round(x), Math.round(y), Math.round(angle * 1000) / 1000, kind]),
-    sendDug: (planet: number, blocks: number[]) => sendDug(planet, blocks),
+    sendZap: ({ planet, x, y, angle, kind, mob }: RemoteZap) =>
+      zaps.send([planet, Math.round(x), Math.round(y), Math.round(angle * 1000) / 1000, kind, ...(mob === undefined ? [] : [mob])]),
+    sendEdits: (planet: number, list: RemoteEdit[]) => sendEdits(planet, list),
+    sendMade: (made: Made) => making.send(made),
+    sendUse: (use: number[], target: string) => uses.send([...use, target]),
     sendMobs: (planet: number, list: Mob[]) => sendCreatures(packMobs(planet, list)),
     sendMobEnd: (planet: number, id: number, type: number, x: number, y: number) =>
       mobEnds.send([planet, id, type, Math.round(x), Math.round(y)]),
@@ -280,6 +307,7 @@ export async function connect(name: string, isAgent: boolean, on: Handlers) {
     sendFoul: (id: string, reason: string) => fouls.send(reason, id),
     sendCoop: (id: string, message: CoopMessage) => coops.send(message, id),
     leave: () => {
+      left = true;
       clearInterval(measuring);
       door?.close();
       room.leave().catch(ignore);

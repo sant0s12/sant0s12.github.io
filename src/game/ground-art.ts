@@ -1,8 +1,9 @@
 /** Pixel art for the surface of planets. See art.ts for ships and space. */
+import { COLORS, LETTERS } from './creations';
 import { OUTLINE, makeCanvas, putSprite, seeded, type Tint } from './art';
 import {
   AIR, BRICK, COLUMNS, CORE, DIRT, GUARDIAN, LAVA, MOBS, ORE, ROWS, TILE, TOP,
-  blockAt, crackShare, hash, isSolid, wrapColumn, type Mob, type World,
+  PAINT, blockAt, crackShare, isBuilt, hash, isSolid, wrapColumn, type Mob, type World,
 } from './planets';
 
 type Ctx = CanvasRenderingContext2D;
@@ -65,8 +66,16 @@ export class Terrain {
   #world: World;
   #pieces = new Map<number, HTMLCanvasElement>();
 
-  constructor(world: World) {
+  /** Blocks whose color shouldn't show */
+  #plain: (index: number) => boolean;
+
+  constructor(world: World, plain: (index: number) => boolean) {
     this.#world = world;
+    this.#plain = plain;
+  }
+
+  repaint() {
+    this.#pieces.clear();
   }
 
   /** Has the piece with this block, and its neighbors, painted again. */
@@ -124,7 +133,12 @@ export class Terrain {
       }
       return;
     }
-    if (block === BRICK) {
+    if (isBuilt(block)) {
+      dot(0, 0, TILE, TILE, this.#plain(row * COLUMNS + column) ? BRICKS[0] : COLORS[LETTERS[block - PAINT]]);
+      dot(0, 0, TILE, 1, '#ffffff38');
+      dot(0, TILE - 1, TILE, 1, '#00000038');
+      dot(TILE - 1, 0, 1, TILE, '#00000022');
+    } else if (block === BRICK) {
       const [base, light, dark] = BRICKS;
       dot(0, 0, TILE, TILE, base);
       for (const line of [0, 4]) {
@@ -157,7 +171,7 @@ export class Terrain {
     if (open(0, 1)) dot(0, TILE - 1, TILE, 1, OUTLINE);
     if (open(0, -1)) {
       dot(0, 0, TILE, 1, OUTLINE);
-      dot(open(-1, 0) ? 1 : 0, 1, TILE - (open(-1, 0) ? 1 : 0) - (open(1, 0) ? 1 : 0), 1, block === TOP ? theme.top[1] : theme.stone[1]);
+      dot(open(-1, 0) ? 1 : 0, 1, TILE - (open(-1, 0) ? 1 : 0) - (open(1, 0) ? 1 : 0), 1, isBuilt(block) ? '#ffffff66' : block === TOP ? theme.top[1] : theme.stone[1]);
     }
     // Round off the corners
     for (const [dx, cx] of [[-1, 0], [1, TILE - 1]]) {
@@ -362,6 +376,8 @@ export const putGem = (ctx: Ctx, x: number, y: number) =>
   putSprite(ctx, 'gem', CRYSTAL, { a: '#d6fff4', b: '#55e0c8', c: '#2f9e94' }, x, y);
 
 const SATCHEL = ['..DDD..', '.D...D.', 'MMMMMMM', 'MLLyLLD', 'MMMMMMD', '.DDDDD.'];
+const SIGN = ['LLLLLLLLL', 'LkkkMkkMD', 'LMMMMMMMD', 'LkkMkkkMD', 'DDDDDDDDD', '....D....', '....D....', '....D....'];
+export const putSign = (ctx: Ctx, x: number, y: number) => putSprite(ctx, 'sign', SIGN, WOOD, x, y - 3);
 export const putSatchel = (ctx: Ctx, x: number, y: number) => putSprite(ctx, 'satchel', SATCHEL, WOOD, x, y);
 
 const RELICS = [

@@ -5,7 +5,7 @@
  * late or arrive all at once. No DOM and no network.
  */
 import { supply } from './creations.ts';
-import { BOMB, COLUMNS, PLANETS, SPIT, TILE, deltaX, type RemotePilot, type RemoteZap } from './planets.ts';
+import { BOMB, COLUMNS, PLANETS, SPIT, TILE, deltaX, type RemoteEdit, type RemotePilot, type RemoteZap } from './planets.ts';
 import { SHIP_RADIUS, delta, type RemoteState } from './sim.ts';
 
 /** How much of each thing at once, and how much comes back per second */
@@ -14,7 +14,10 @@ export const LIMITS = {
   rockets: [4, 0.5],
   zaps: [12, 7],
   bombs: [4, 0.5],
-  blocks: [140, 45],
+  digging: [140, 45],
+  building: [340, 12],
+  signs: [4, 0.2],
+  creatures: [3, 0.12],
   hearts: [6, 0.9],
 } as const;
 
@@ -42,6 +45,8 @@ type Player = {
 
 const near = (planet: number, { x, y }: { x: number; y: number }, reach: number) =>
   Math.hypot(delta(PLANETS[planet].x, x), delta(PLANETS[planet].y, y)) < PLANETS[planet].radius + SHIP_RADIUS + reach;
+
+const spotOf = (planet: number, index: number) => ({ planet, x: (index % COLUMNS) * TILE, y: Math.floor(index / COLUMNS) * TILE });
 
 export class Referee {
   #players = new Map<string, Player>();
@@ -147,16 +152,36 @@ export class Referee {
     return Math.hypot(deltaX(pilot.x, at.x), pilot.y - at.y) > reach ? `${does} from where it is not` : null;
   }
 
-  /** `blocks` are the indexes of the blocks that break. */
-  dig(id: string, planet: number, blocks: number[], now: number): string | null {
+  /** Digging and building, only around the pilot */
+  edit(id: string, planet: number, edits: RemoteEdit[], now: number): string | null {
     const player = this.#get(id, now);
-    for (const index of blocks) {
-      const at = { planet, x: (index % COLUMNS) * TILE, y: Math.floor(index / COLUMNS) * TILE };
-      const wrong = this.#near(player, at, REACH.digging, 'digs');
+    for (const { index } of edits) {
+      const wrong = this.#near(player, spotOf(planet, index), REACH.digging, 'changes blocks');
       // The last shots may still fly while their owner dies.
       if (wrong && !wrong.endsWith("can't")) return wrong;
     }
-    return player.allowance.blocks.take(blocks.length, now) ? null : 'digs too fast';
+    const built = edits.filter(({ block }) => block !== 0).length;
+    if (built && !player.allowance.building.take(built, now)) return 'builds too fast';
+    return player.allowance.digging.take(edits.length - built, now) ? null : 'digs too fast';
+  }
+
+  sign(id: string, planet: number, cell: number, now: number): string | null {
+    const player = this.#get(id, now);
+    return this.#near(player, spotOf(planet, cell), REACH.pilot, 'puts up signs') ?? (player.allowance.signs.take(1, now) ? null : 'puts up too many signs');
+  }
+
+  creature(id: string, at: { planet: number; x: number; y: number }, now: number): string | null {
+    const player = this.#get(id, now);
+    return this.#near(player, at, REACH.pilot * 2, 'summons') ?? (player.allowance.creatures.take(1, now) ? null : 'summons too many creatures');
+  }
+
+  /** Somebody uses a gadget. `place` is a planet, or -1 for space. */
+  gadget(id: string, place: number, at: { x: number; y: number }, now: number): string | null {
+    const player = this.#get(id, now);
+    if (place >= 0) return this.#near(player, { planet: place, ...at }, REACH.pilot, 'uses a gadget') ?? this.#untouchable(player);
+    const { ship } = player;
+    if (!ship || ship.hp === 0 || Math.hypot(delta(ship.x, at.x), delta(ship.y, at.y)) > REACH.ship) return 'uses a gadget from where it is not';
+    return this.#untouchable(player);
   }
 
   /** Whether this player may still tell what happened before we came */

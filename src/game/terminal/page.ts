@@ -40,8 +40,10 @@ class Part extends EventTarget {
   childElementCount = 0;
   firstElementChild = null;
   children = [];
+  onclick = null;
+  setPointerCapture = nothing;
   dataset = {};
-  style = {};
+  style = { setProperty: nothing };
   classList = { add: nothing, remove: nothing, toggle: nothing };
   append = nothing;
   replaceChildren = nothing;
@@ -66,7 +68,8 @@ const page = Object.assign(new EventTarget(), {
   fonts: { load: async () => [] },
   createElement: () => new Part(),
   getElementById(id: string) {
-    if (!parts.has(id)) parts.set(id, new Part());
+    // Nobody draws by hand here.
+    if (!parts.has(id)) parts.set(id, Object.assign(new Part(), { hidden: id === 'studio' }));
     return parts.get(id);
   },
 });

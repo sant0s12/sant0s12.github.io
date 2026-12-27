@@ -19,7 +19,7 @@ export type Held = {
 };
 
 type Host = {
-  join(name: string, online: boolean): Promise<void>;
+  join(name: string, online: boolean, wild: boolean): Promise<void>;
   leave(): void;
   playing(): boolean;
   look(): object;
@@ -28,6 +28,18 @@ type Host = {
   buy(item: string): boolean;
   say(text: string): boolean;
   coop(name: string, answer: CoopAnswer): boolean;
+  use(): boolean;
+  /** These throw with a reason if something isn't allowed. */
+  make: {
+    ship(design: unknown): unknown;
+    gadget(design: unknown): unknown;
+    summon(creature: unknown): unknown;
+    build(rows: unknown, dx: number, dy: number): object;
+    sign(text: string): void;
+    announce(text: string): void;
+    quest(quest: unknown): unknown;
+    cheat(what: unknown): void;
+  };
 };
 
 const MAX_EVENTS = 100;
@@ -73,15 +85,25 @@ export function exposeToAgents(host: Host) {
     if (!host.playing()) throw new Error("You're not in the game. Call starfolly.join(name) first.");
   };
 
+  const making = <T>(run: () => T): T => {
+    needGame();
+    acting = true;
+    try {
+      return run();
+    } finally {
+      acting = false;
+    }
+  };
+
   const api = {
     help: () => guide,
-    async join(name: string, { practice = false } = {}) {
+    async join(name: string, { practice = false, wild = false } = {}) {
       if (host.playing()) host.leave();
       held = {};
       driver = null;
       events = [];
       active = true;
-      await host.join(String(name ?? ''), !practice);
+      await host.join(String(name ?? ''), !practice, wild);
       return host.look();
     },
     look: () => host.look(),
@@ -117,6 +139,16 @@ export function exposeToAgents(host: Host) {
     buy: (item: string) => own(() => host.buy(String(item))),
     say: (text: string) => own(() => host.say(String(text))),
     coop: (name: string, answer: CoopAnswer = 'ask') => own(() => host.coop(String(name), answer)),
+    use: () => own(() => host.use()),
+    ship: (design: unknown) => making(() => host.make.ship(design)),
+    gadget: (design: unknown) => making(() => host.make.gadget(design)),
+    summon: (creature: unknown) => making(() => host.make.summon(creature)),
+    /** `dx` and `dy` are blocks from our feet. */
+    build: (rows: unknown, { dx = 2, dy = 0 } = {}) => making(() => host.make.build(rows, dx, dy)),
+    sign: (text: string) => making(() => host.make.sign(String(text ?? ''))),
+    announce: (text: string) => making(() => host.make.announce(String(text ?? ''))),
+    quest: (quest: unknown) => making(() => host.make.quest(quest)),
+    cheat: (what: unknown) => making(() => host.make.cheat(what)),
     news,
     async wait(seconds = 20) {
       if (!events.some(({ loud }) => loud)) {

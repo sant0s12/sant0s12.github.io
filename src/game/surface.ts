@@ -1,19 +1,20 @@
 /** Everything that happens after landing on a planet. main.ts runs space. */
 import {
-  OUTLINE, makeCanvas, paintSky, putArrow, putHeart, putRocket, putShip, putSlot, tintOf, type Tint,
+  OUTLINE, makeCanvas, paintSky, putArrow, putDrawn, putDrawnShip, putHeart, putRocket, putShip, putSlot, tintOf, type Tint,
 } from './art';
 import {
   THEMES, Terrain, paintHills, putChest, putCracks, putCrystal, putGem, putGlow, putHills, putLava, putLight, putMob,
-  putPilot, putPlant, putRelic, putSatchel, type Lamp,
+  putPilot, putPlant, putRelic, putSatchel, putSign, type Lamp,
 } from './ground-art';
+import { LETTERS, SIGN_LENGTH, checkCreature, checkPicture, BUILD_SIZE, supply, type Creature, type Sign } from './creations';
 import type { Connection } from './net';
 import {
-  BLAST_RADIUS, BOMB, FUEL, GUARDIAN, HUNTER, LAVA, LENGTH, MOBS, ORE, PILOT_HP, PLAIN, PLANETS, SPIT, STRONG, TILE,
-  blastBlocks, blockAt, breakBlock, buildWorld, canSee, crack, deltaX, findDen, inLava, isBlocked, makeMob, makePilot, makeZap,
+  AIR, BLAST_RADIUS, BOMB, COLUMNS, CUSTOM, FUEL, GUARDIAN, HUNTER, LAVA, LENGTH, MOBS, ORE, PILOT_HP, PLAIN, PLANETS, SPIT, STRONG, TILE,
+  applyEdit, blastBlocks, blockAt, breakBlock, build, canBuild, isSolid, spreadMobs, statsOf, wrapColumn, buildWorld, canSee, crack, deltaX, findDen, inLava, isBlocked, makeMob, makePilot, makeZap,
   moveBody, stepMob, stepPilot, stepZap, wrapX, zapHits,
-  type Body, type Mob, type Pilot, type RemoteMob, type RemotePilot, type RemoteZap, type World, type Zap,
+  type Body, type Made, type Mob, type RemoteEdit, type Pilot, type RemoteMob, type RemotePilot, type RemoteZap, type World, type Zap,
 } from './planets';
-import { MAX_HP, type Ship } from './sim';
+import { MAX_HP, cleanText, type Ship } from './sim';
 
 export type FootInput = {
   /** -1 to 1 */
@@ -49,6 +50,20 @@ type Host = {
   /** We lost hearts, but live. */
   hurt(by: string, hearts: number): void;
   takeOff(planet: number): void;
+  /** Whether a player is still in the game */
+  present(id: string): boolean;
+  isHidden(id: string): boolean;
+  /** The drawing of somebody's ship */
+  shipRows(id: string): string[] | null;
+  creatureDied(name: string, owner: string): void;
+  summoned(id: number, x: number, y: number, creature: Creature): void;
+  signed(signs: Sign[]): void;
+  wild(): boolean;
+  /** Whether we're busy making something */
+  drawing(): boolean;
+  /** Draws what flies around between the creatures and the light. */
+  drawExtras(pen: CanvasRenderingContext2D, now: number): void;
+  goal(): { name: string; x: number; y: number } | null;
   isAlly(id: string): boolean;
   /** We found the relic of this planet, so partners here get it too. */
   foundRelic(planet: number): void;
@@ -56,6 +71,15 @@ type Host = {
 
 type Spark = { x: number; y: number; vx: number; vy: number; life: number; color: string; size: number; falls: boolean };
 type Drop = Body & { kind: 'crystal' | 'heart' | 'rocket'; age: number };
+
+/** Blocks to build with. They come back over time. */
+const BLOCKS = 300;
+const BLOCKS_PER_SECOND = 8;
+const BUILD_REACH = 400;
+const MOST_CREATURES = 3;
+const SIGNS_KEPT = 60;
+const cellOf = (x: number, y: number) => Math.floor(y / TILE) * COLUMNS + wrapColumn(Math.floor(x / TILE));
+const spotOf = (cell: number) => ({ x: (cell % COLUMNS) * TILE + TILE / 2, y: (Math.floor(cell / COLUMNS) + 1) * TILE });
 
 export type Upgrade = 'repair' | 'rocket' | 'blaster' | 'jet' | 'rapid';
 export const SHOP: { id: Upgrade; name: string; about: string; cost: number; once: boolean }[] = [
@@ -95,6 +119,8 @@ export class Surface {
   upgrades = new Set<Upgrade>();
   relics = new Set<number>();
   shipX = 0;
+  /** Faster than normal only in the wild arena */
+  pace = 1;
   #progress = 0;
   #opened = new Set<string>();
   #drops: Drop[] = [];
@@ -115,6 +141,14 @@ export class Surface {
   #leads = false;
   #camera = { x: 0, y: 0 };
   #flash = 0;
+  #supply = supply(BLOCKS, BLOCKS_PER_SECOND);
+  /** Blocks waiting to be sent, so that a line of them is one message */
+  #changed = new Set<number>();
+  #signs: Sign[] = [];
+  /** Creatures that players made, by the number of the creature */
+  #made = new Map<number, Made & { planet: number }>();
+  /** Who built what, to hide it if we want to */
+  #builders = PLANETS.map(() => new Map<number, string>());
 
   constructor(host: Host) {
     this.#host = host;
@@ -150,6 +184,9 @@ export class Surface {
   /** Forgets everything, for a new game. */
   reset() {
     this.planet = -1;
+    this.#signs = [];
+    this.#supply = supply(BLOCKS, BLOCKS_PER_SECOND);
+    this.#builders = PLANETS.map(() => new Map());
     this.#worlds = [];
     this.#terrains = [];
     this.crystals = 0;
@@ -168,6 +205,7 @@ export class Surface {
     this.#mobs = [];
     this.#sparks = [];
     this.#goals.clear();
+    this.#made.clear();
     this.#leads = false;
   }
 
@@ -175,7 +213,7 @@ export class Surface {
     let world = this.#worlds[planet];
     if (!world) {
       world = this.#worlds[planet] = buildWorld(planet);
-      this.#terrains[planet] = new Terrain(world);
+      this.#terrains[planet] = new Terrain(world, (index) => this.#isPlain(planet, index));
     }
     return world;
   }
@@ -252,6 +290,8 @@ export class Surface {
       shots: this.#zaps.filter((zap) => zap.owner !== this.#host.selfId() && !this.#host.isAlly(zap.owner)),
       drops: this.#drops,
       satchel: this.#satchel?.planet === this.planet ? this.#satchel : null,
+      signs: this.#visibleSigns(),
+      blocks: this.blocks,
     };
   }
 
@@ -262,30 +302,233 @@ export class Surface {
     if (planet === this.planet && !this.relics.has(planet)) this.#takeRelic(`${name} found the ${PLANETS[planet].relic} for both of you!`);
   }
 
-  /** All blocks we know are gone, for somebody who just joined */
-  changes(): { planet: number; blocks: number[] }[] {
-    return this.#worlds.flatMap((world, planet) => (world?.dug.size ? [{ planet, blocks: [...world.dug] }] : []));
+  /** Everything we know that changed, for somebody who just joined */
+  changes(): { planet: number; edits: RemoteEdit[] }[] {
+    return this.#worlds.flatMap((world, planet) =>
+      world?.edits.size ? [{ planet, edits: [...world.edits].map(([index, edit]) => ({ index, ...edit })) }] : [],
+    );
   }
 
-  dug(planet: number, blocks: number[]) {
+  /** `by` is empty for what was there before. */
+  edited(planet: number, edits: RemoteEdit[], by: string) {
     const world = this.#worldOf(planet);
-    for (const index of blocks) {
-      if (!breakBlock(world, index)) continue;
+    for (const { index, ...edit } of edits) {
+      if (!applyEdit(world, index, edit)) continue;
+      if (by) this.#builders[planet].set(index, by);
       this.#terrains[planet].changed(index);
-      if (planet === this.planet && blocks.length < 30) this.#crumble(index);
+      if (planet === this.planet && edits.length < 30 && edit.block === AIR) this.#crumble(index);
     }
+    this.#freeSelf();
+  }
+
+  // ── Building ──
+
+  /** Blocks we can place right now */
+  get blocks() {
+    return this.#host.wild() ? BLOCKS : this.#supply.left(performance.now());
+  }
+
+  /** Whether to show a block without the color its builder chose */
+  #isPlain = (planet: number, index: number) => {
+    const by = this.#builders[planet].get(index);
+    return by !== undefined && this.#host.isHidden(by);
+  };
+  /** After somebody was hidden or shown again */
+  repaint() {
+    this.#terrains.forEach((terrain) => terrain.repaint());
+  }
+
+  /** Nobody gets walled in: somebody who stands in a new block is lifted on top. */
+  #freeSelf() {
+    if (!this.active || this.phase !== 'foot') return;
+    const { pilot } = this;
+    for (let i = 0; i < 20 && isBlocked(this.#world, pilot.x, pilot.y, pilot.width, pilot.height); i++) {
+      if (i === 19) return;
+      pilot.y = (Math.ceil(pilot.y / TILE) - 1) * TILE;
+    }
+  }
+
+  #room(index: number) {
+    const { x, y } = spotOf(index);
+    const inside = (body: { x: number; y: number }) => Math.abs(deltaX(body.x, x)) < 8 && body.y > y - TILE && body.y - 14 < y;
+    return canBuild(this.#world, index) && !inside(this.pilot) && ![...this.#here().values()].some(({ pilot }) => !pilot.aboard && inside(pilot));
+  }
+
+  #place(cells: [index: number, letter: string][]): number {
+    const world = this.#world;
+    const free = cells.filter(([index]) => this.#room(index));
+    if (!free.length || (!this.#host.wild() && !this.#supply.take(free.length, performance.now()))) return 0;
+    for (const [index, letter] of free) {
+      build(world, index, LETTERS.indexOf(letter));
+      this.#builders[this.planet].set(index, this.#host.selfId());
+      this.#terrains[this.planet].changed(index);
+      this.#changed.add(index);
+    }
+    return free.length;
+  }
+
+  #sendChanges() {
+    if (!this.#changed.size) return;
+    const { edits } = this.#world;
+    this.#host.connection()?.sendEdits(this.planet, [...this.#changed].map((index) => ({ index, ...edits.get(index)! })));
+    this.#changed.clear();
+  }
+
+  /**
+   * Builds a drawing. Its lowest row stands on the height of our feet, `dy` blocks
+   * lower. It starts `dx` blocks to the right, or ends that far to the left.
+   */
+  buildDrawing(input: unknown, dx: number, dy: number): { placed: number; skipped: number } {
+    if (!this.#onFoot) throw new Error('You can only build on foot, on a planet.');
+    const rows = checkPicture(input, BUILD_SIZE.width, BUILD_SIZE.height, BUILD_SIZE.least);
+    if (!Number.isInteger(dx) || !Number.isInteger(dy)) throw new Error('"dx" and "dy" are whole numbers of blocks.');
+    const column = Math.floor(this.pilot.x / TILE) + (dx < 0 ? dx - rows[0].length + 1 : dx);
+    const row = Math.floor((this.pilot.y - 1) / TILE) + dy - rows.length + 1;
+    const cells: [number, string][] = [];
+    let wanted = 0;
+    rows.forEach((line, i) =>
+      [...line].forEach((letter, k) => {
+        if (letter === '.') return;
+        wanted += 1;
+        const y = row + i;
+        if (y < 1 || y >= 104) return;
+        const index = y * COLUMNS + wrapColumn(column + k);
+        const at = spotOf(index);
+        if (Math.hypot(deltaX(this.pilot.x, at.x), this.pilot.y - at.y) <= BUILD_REACH) cells.push([index, letter]);
+      }),
+    );
+    if (!cells.length) throw new Error('That is too far away.');
+    const { blocks } = this;
+    if (cells.length > blocks) throw new Error(`That needs ${cells.length} blocks, and you have ${blocks}. You get ${BLOCKS_PER_SECOND} per second, up to ${BLOCKS}.`);
+    const placed = this.#place(cells);
+    if (!placed) throw new Error('There is no room: rock, somebody, a landing place or a chest is in the way. Look at the map and change "dx" and "dy".');
+    this.#sendChanges();
+    return { placed, skipped: wanted - placed };
+  }
+
+  /** Builds where a finger or the mouse is, in pixels of the art. */
+  buildAt(x: number, y: number, letter: string) {
+    if (!this.#onFoot) return;
+    const index = cellOf(wrapX(x + this.#left), y + this.#top);
+    if (index >= 0 && index < COLUMNS * 104) this.#place([[index, letter]]);
+  }
+
+  trail(x: number, y: number, letter: string) {
+    // One lower than the shot, so that people can walk on it
+    if (this.#onFoot && y > 0) this.#place([[cellOf(x, y + TILE), letter]]);
+  }
+
+  get #onFoot() {
+    return this.active && this.phase === 'foot' && this.pilot.respawn <= 0;
+  }
+
+  // ── Signs ──
+
+  sign(text: string) {
+    if (!this.#onFoot || !this.pilot.grounded) throw new Error('You need to stand on the ground of a planet.');
+    const cell = cellOf(this.pilot.x, this.pilot.y - 1);
+    const sign = { planet: this.planet, cell, text: cleanText(text, SIGN_LENGTH), by: this.#host.selfId() };
+    if (!sign.text) throw new Error('A sign needs a text.');
+    this.addSigns([sign]);
+    this.#host.signed([sign]);
+  }
+
+  addSigns(signs: Sign[]) {
+    for (const sign of signs) this.#signs = [...this.#signs.filter(({ planet, cell }) => planet !== sign.planet || cell !== sign.cell), sign].slice(-SIGNS_KEPT);
+  }
+  get signs(): Sign[] {
+    return this.#signs;
+  }
+
+  /** The ones that still stand on something */
+  #visibleSigns() {
+    const { blocks } = this.#world;
+    return this.#signs
+      .filter(({ planet, cell }) => planet === this.planet && isSolid(blocks[cell + COLUMNS]) && !isSolid(blocks[cell]))
+      .map((sign) => ({ ...sign, ...spotOf(sign.cell) }));
+  }
+
+  // ── Creatures that players made ──
+
+  summon(input: unknown) {
+    if (!this.#onFoot) throw new Error('You can only summon creatures on foot, on a planet.');
+    const creature = checkCreature(input, this.#host.wild());
+    const own = this.#host.selfId();
+    if (!this.#host.wild() && [...this.#made.values()].filter(({ owner }) => owner === own).length >= MOST_CREATURES) {
+      throw new Error(`You already have ${MOST_CREATURES} creatures here.`);
+    }
+    const id = this.#newId();
+    const { width, height } = statsOf({ type: CUSTOM, made: { creature, owner: own, x: 0, y: 0 } });
+    const { pilot } = this;
+    const side = Math.cos(pilot.aim) < 0 ? -1 : 1;
+    // Next to us, as far as there's room
+    const reach = [48, 36, 26, 18, 10, 0].find((far) => !isBlocked(this.#world, pilot.x + side * far, pilot.y - 2, width, height));
+    if (reach === undefined) throw new Error('There is no room for it here.');
+    const [x, y] = [Math.round(wrapX(pilot.x + side * reach)), Math.round(pilot.y - 2)];
+    this.addCreature(id, this.planet, x, y, creature, own);
+    this.#host.summoned(id, x, y, creature);
+    return creature;
+  }
+
+  addCreature(id: number, planet: number, x: number, y: number, creature: Creature, owner: string) {
+    if (planet !== this.planet || this.#made.size > 40) return;
+    const made = { creature, owner, x, y, planet };
+    this.#made.set(id, made);
+    const known = this.#mobs.find((mob) => mob.id === id);
+    if (known) known.made = made;
+    else if (this.#leader() === this.#host.selfId()) this.#mobs.push(makeMob(id, CUSTOM, x, y, made));
+    this.#burst(x, y - 8, 18, ['#ffffff', '#ff8ad8', '#7fd8f2', '#ffe15a']);
+  }
+
+  /** The ones of ours that live, for somebody who just joined */
+  creatures(): { id: number; x: number; y: number; creature: Creature }[] {
+    return this.#mobs.flatMap(({ id, x, y, made }) => (made?.owner === this.#host.selfId() ? [{ id, x: Math.round(x), y: Math.round(y), creature: made.creature }] : []));
+  }
+
+  // ── For gadgets ──
+
+  solid = (x: number, y: number) => this.active && isSolid(blockAt(this.#world, Math.floor(x / TILE), Math.floor(y / TILE)));
+  toScreen = (x: number, y: number) => ({ x: this.#sx(x), y: this.#sy(y) });
+  crackAt(x: number, y: number, power: number) {
+    const index = cellOf(x, y);
+    if (index >= 0 && index < COLUMNS * 104 && crack(this.#world, index, power)) this.#break([index]);
+  }
+  blastAt(x: number, y: number, radius: number) {
+    this.#break(blastBlocks(this.#world, x, y, radius));
+  }
+  hurtBy(hearts: number, by: string, push: { x: number; y: number }) {
+    const { pilot } = this;
+    if (hearts > 0) this.#hurt(hearts, by, 0);
+    if (pilot.respawn > 0) return;
+    pilot.vx += push.x;
+    pilot.vy += push.y - Math.abs(push.x) * 0.3;
+  }
+  hitMob(id: number, hearts: number, push: { x: number; y: number }) {
+    const mob = this.#mobs.find((one) => one.id === id);
+    if (!mob || !this.#leads) return;
+    mob.hp -= hearts;
+    if (mob.type === GUARDIAN) return;
+    mob.vx += push.x;
+    mob.vy += push.y;
+  }
+  sparks = (x: number, y: number, count: number, colors: string[]) => this.#burst(x, y, count, colors);
+
+  /** How creatures sign their shots and bites */
+  #mobName(id: number | undefined) {
+    const mob = this.#mobs.find((one) => one.id === id);
+    return !mob ? `mob:${GUARDIAN}` : mob.made ? `mob:${CUSTOM}:${mob.made.creature.name}` : `mob:${mob.type}`;
   }
 
   zap(id: string, zap: RemoteZap) {
     if (zap.planet !== this.planet) return;
-    this.#zaps.push(makeZap(zap.x, zap.y, zap.angle, zap.kind, zap.kind === SPIT ? `mob:${GUARDIAN}` : id));
+    this.#zaps.push(makeZap(zap.x, zap.y, zap.angle, zap.kind, zap.kind === SPIT ? this.#mobName(zap.mob) : id));
   }
 
   mobs(id: string, planet: number, mobs: RemoteMob[]) {
     if (planet !== this.planet || this.#leader() !== id) return;
     this.#goals = new Map(mobs.map((mob) => [mob.id, mob]));
     this.#mobs = mobs.map((goal) => {
-      const mob = this.#mobs.find((one) => one.id === goal.id) ?? makeMob(goal.id, goal.type, goal.x, goal.y);
+      const mob = this.#mobs.find((one) => one.id === goal.id) ?? makeMob(goal.id, goal.type, goal.x, goal.y, this.#made.get(goal.id));
       mob.hp = goal.hp;
       mob.facing = goal.facing;
       return mob;
@@ -296,7 +539,8 @@ export class Surface {
     if (type === GUARDIAN) this.#guardianFell(planet, performance.now());
     if (planet !== this.planet || this.#leader() !== from) return;
     this.#mobs = this.#mobs.filter((mob) => mob.id !== id);
-    this.#loot(type, x, y);
+    this.#loot(type, x, y, this.#made.get(id));
+    this.#made.delete(id);
   }
 
   /** Another player on this planet died. */
@@ -344,13 +588,13 @@ export class Surface {
         return this.#host.takeOff(from);
       }
     } else if (pilot.respawn > 0) {
-      pilot.respawn -= dt;
+      if (!this.#host.drawing()) pilot.respawn -= dt;
       if (pilot.respawn <= 0) {
         this.pilot = makePilot(this.shipX + STEP_OUT, this.#shipY);
         this.pilot.fuel = this.#tank;
       }
     } else {
-      stepPilot(world, pilot, input, dt, this.#tank);
+      stepPilot(world, pilot, input, dt * this.pace, this.#tank);
       if (inLava(world, pilot)) this.#hurt(1, 'lava', 0);
       this.#shoot(input);
       this.#touch(dt);
@@ -358,6 +602,7 @@ export class Surface {
 
     this.#moveMobs(dt, now);
     this.#moveZaps(dt);
+    this.#sendChanges();
     this.#moveDrops(dt);
     for (const spark of this.#sparks) {
       spark.x = wrapX(spark.x + spark.vx * dt);
@@ -409,9 +654,9 @@ export class Surface {
     this.#fire(pilot.x, y, pilot.aim, strong ? STRONG : PLAIN, this.#host.selfId());
   }
 
-  #fire(x: number, y: number, angle: number, kind: number, owner: string) {
+  #fire(x: number, y: number, angle: number, kind: number, owner: string, mob?: number) {
     this.#zaps.push(makeZap(x, y, angle, kind, owner));
-    this.#host.connection()?.sendZap({ planet: this.planet, x, y, angle, kind });
+    this.#host.connection()?.sendZap({ planet: this.planet, x, y, angle, kind, mob });
   }
 
   /** Rockets are bombs down here. Returns whether one was thrown. */
@@ -513,15 +758,21 @@ export class Surface {
         for (const angle of stepMob(world, mob, target?.p ?? null, dt)) {
           const y = mob.y - mob.height / 2;
           if (mob.type === HUNTER) this.#zaps.push(makeZap(mob.x, y, angle, PLAIN, BOT));
-          else this.#fire(mob.x, y, angle, SPIT, `mob:${mob.type}`);
+          else this.#fire(mob.x, y, angle, SPIT, this.#mobName(mob.id), mob.id);
         }
-        if (target && target.d > 430 && mob.type !== HUNTER) mob.hp = Math.min(mob.hp, -1000);
+        if (mob.made ? !this.#host.present(mob.made.owner) : target && target.d > 430 && mob.type !== HUNTER) mob.hp = Math.min(mob.hp, -1000);
       }
+      spreadMobs(world, this.#mobs, dt);
       for (const mob of this.#mobs) {
-        if (mob.hp > 0 || mob.hp <= -1000) continue;
+        if (mob.hp > 0) continue;
+        if (mob.hp <= -1000) {
+          this.#made.delete(mob.id);
+          continue;
+        }
         connection?.sendMobEnd(this.planet, mob.id, mob.type, mob.x, mob.y);
         if (mob.type === GUARDIAN) this.#guardianFell(this.planet, now);
-        this.#loot(mob.type, mob.x, mob.y);
+        this.#loot(mob.type, mob.x, mob.y, mob.made);
+        this.#made.delete(mob.id);
       }
       this.#mobs = this.#mobs.filter((mob) => mob.hp > 0);
       if (connection && now - this.#lastMobSend > MOB_INTERVAL && this.#here().size) {
@@ -545,11 +796,11 @@ export class Surface {
     if (guardian) this.#guardianHp[this.planet] = guardian.hp;
     if (!alive) return;
     for (const mob of this.#mobs) {
-      const { damage } = MOBS[mob.type];
+      const { damage } = statsOf(mob);
       const dx = deltaX(mob.x, pilot.x);
       const overlaps = pilot.y > mob.y - mob.height && pilot.y - pilot.height < mob.y;
       if (damage && overlaps && Math.abs(dx) < (mob.width + pilot.width) / 2 - 1) {
-        this.#hurt(damage, `mob:${mob.type}`, (dx < 0 ? -1 : 1) * 130);
+        this.#hurt(damage, this.#mobName(mob.id), (dx < 0 ? -1 : 1) * 130);
       }
     }
   }
@@ -576,7 +827,7 @@ export class Surface {
     const around = prey[Math.floor(Math.random() * prey.length)];
     const near = this.#mobs.filter((mob) => mob.type < GUARDIAN && Math.abs(deltaX(mob.x, around.x)) < 300).length;
     const deep = around.y / TILE - world.ground[Math.floor(around.x / TILE)] > 12;
-    if (near >= (deep ? 5 : 3) || this.#mobs.length > 11) return;
+    if (near >= (deep ? 5 : 3) || this.#mobs.filter((mob) => !mob.made).length > 9) return;
     const types = PLANETS[this.planet].mobs;
     const type = types[Math.floor(Math.random() * types.length)];
     const den = findDen(world, around, type);
@@ -593,10 +844,12 @@ export class Surface {
     return ++this.#nextId * 1000 + Math.floor(Math.random() * 1000);
   }
 
-  #loot(type: number, x: number, y: number) {
+  #loot(type: number, x: number, y: number, made?: Made) {
     const { slime, ore } = THEMES[this.planet];
     this.#burst(x, y - 6, type === GUARDIAN ? 70 : 16, type === GUARDIAN ? ['#fff', '#ffe15a', ...ore] : [slime.r, slime.p, slime.d]);
-    this.#drop('crystal', x, y - 6, MOBS[type].loot);
+    if (made) this.#host.creatureDied(made.creature.name, made.owner);
+    // Nobody gets rich by hunting their own creatures.
+    if (made?.owner !== this.#host.selfId()) this.#drop('crystal', x, y - 6, statsOf({ type, made }).loot);
     if (type === GUARDIAN) {
       this.#flash = 0.35;
       this.#drop('heart', x, y - 6, 3);
@@ -673,17 +926,15 @@ export class Surface {
   /** Breaks blocks ourselves and tells everyone. */
   #break(blocks: number[]) {
     const world = this.#world;
-    const broken: number[] = [];
     for (const index of blocks) {
       const block = breakBlock(world, index);
       if (!block) continue;
-      broken.push(index);
+      this.#changed.add(index);
       this.#terrains[this.planet].changed(index);
       this.#crumble(index);
       const [x, y] = [(index % (LENGTH / TILE)) * TILE + 4, Math.floor(index / (LENGTH / TILE)) * TILE + 6];
       if (block === ORE) this.#drop('crystal', x, y, 1);
     }
-    if (broken.length) this.#host.connection()?.sendDug(this.planet, broken);
   }
 
   #crumble(index: number) {
@@ -811,7 +1062,6 @@ export class Surface {
   draw(pen: CanvasRenderingContext2D, width: number, height: number, now: number) {
     const world = this.#world;
     const { planet, pilot } = this;
-    const theme = THEMES[planet];
     this.#width = width;
     this.#left = Math.round(this.#camera.x - width / 2);
     this.#top = Math.min(Math.round(this.#camera.y - height / 2), 104 * TILE - height);
@@ -828,7 +1078,7 @@ export class Surface {
     for (const { column, kind } of world.plants) {
       const [x, y] = [this.#sx(column * TILE + 4), this.#sy(world.ground[column] * TILE)];
       // Plants fall when the ground under them is gone.
-      if (visible(x, y) && !world.dug.has(world.ground[column] * (LENGTH / TILE) + column)) putPlant(pen, planet, kind, x, y + 1);
+      if (visible(x, y) && isSolid(blockAt(world, column, world.ground[column])) && blockAt(world, column, world.ground[column] - 1) === AIR) putPlant(pen, planet, kind, x, y + 1);
     }
     this.#terrains[planet].draw(pen, left, top, width, height);
     putLava(pen, world, left, top, width, height, now);
@@ -859,12 +1109,26 @@ export class Surface {
       lamps.push({ x, y: y - 4, power: 0.6 });
     }
 
+    const signs = this.#visibleSigns();
+    for (const sign of signs) {
+      const [x, y] = [this.#sx(sign.x), this.#sy(sign.y)];
+      if (!visible(x, y)) continue;
+      putSign(pen, x, y);
+      lamps.push({ x, y: y - 6, power: 0.45 });
+    }
+    // Only the closest one is read, so they don't cover each other.
+    const [read] = signs
+      .map((sign) => ({ ...sign, distance: Math.hypot(deltaX(pilot.x, sign.x), pilot.y - sign.y) }))
+      .filter(({ distance, by }) => distance < 44 && !this.#host.isHidden(by))
+      .sort((a, b) => a.distance - b.distance);
+    if (read) this.#speech(read.text, this.#sx(read.x), this.#sy(read.y) - 16, '#fff3a8');
+
     // Ships, ours last
     const others = this.#here();
-    for (const { pilot: other, tint, name } of others.values()) {
-      this.#drawShip(pen, other.shipX, other.shipHeight, other.golden ? GOLD : tint, MAX_HP, lamps, other.aboard ? name : '');
+    for (const [id, { pilot: other, tint, name }] of others) {
+      this.#drawShip(pen, id, other.shipX, other.shipHeight, other.golden ? GOLD : tint, MAX_HP, lamps, other.aboard ? name : '');
     }
-    this.#drawShip(pen, this.shipX, this.#shipHeight, this.golden ? GOLD : this.#host.tint(), this.#host.ship().hp, lamps, '');
+    this.#drawShip(pen, this.#host.selfId(), this.shipX, this.#shipHeight, this.golden ? GOLD : this.#host.tint(), this.#host.ship().hp, lamps, '');
 
     for (const drop of this.#drops) {
       const [x, y] = [this.#sx(drop.x), this.#sy(drop.y)];
@@ -876,7 +1140,15 @@ export class Surface {
       const [x, y] = [this.#sx(mob.x), this.#sy(mob.y)];
       if (!visible(x, y)) continue;
       const aim = Math.atan2(pilot.y - 7 - (mob.y - mob.height / 2), deltaX(mob.x, pilot.x));
-      putMob(pen, planet, mob, x, y, now, GRAY, aim);
+      if (mob.made && !this.#host.isHidden(mob.made.owner)) {
+        const { rows, says, name, moves } = mob.made.creature;
+        const bob = moves === 'stands' ? 0 : Math.round(Math.abs(Math.sin(now / 160 + mob.id)));
+        putDrawn(pen, rows, x, y + 1 - bob, mob.facing);
+        lamps.push({ x, y: y - 6, power: 0.5 });
+        const close = Math.hypot(deltaX(pilot.x, mob.x), pilot.y - mob.y) < 70;
+        if (says && close) this.#speech(says, x, y - rows.length - 10, '#ffffff');
+        else this.#host.label(name, x, y - rows.length - 10, 17, '#ff8ad8');
+      } else putMob(pen, planet, mob, x, y, now, GRAY, aim);
       if (mob.type === GUARDIAN) lamps.push({ x, y: y - 13, power: 0.8 });
     }
     for (const { pilot: other, tint, name } of others.values()) {
@@ -893,6 +1165,7 @@ export class Surface {
       lamps.push({ x, y: y - 7, power: 1.05 });
     }
     for (const zap of this.#zaps) this.#drawZap(pen, zap, lamps);
+    this.#host.drawExtras(pen, now);
     for (const spark of this.#sparks) {
       pen.fillStyle = spark.color;
       pen.fillRect(this.#sx(spark.x), this.#sy(spark.y), spark.size, spark.size);
@@ -909,6 +1182,16 @@ export class Surface {
       pen.globalAlpha = 1;
     }
     if (pilot.respawn > 0) this.#host.label('You died. Back at your ship in a moment', width / 2, height / 2, 24, '#ff8a8a');
+  }
+
+  /** What signs and creatures say, on up to three lines */
+  #speech(text: string, x: number, y: number, color: string) {
+    const lines = [''];
+    for (const word of text.split(' ')) {
+      if (`${lines.at(-1)} ${word}`.length > 28 && lines.at(-1)) lines.push(word);
+      else lines[lines.length - 1] = `${lines.at(-1)} ${word}`.trim();
+    }
+    lines.forEach((line, i) => this.#host.label(line, x, y - (lines.length - 1 - i) * 8, 18, color));
   }
 
   #paintSky(width: number, height: number) {
@@ -936,7 +1219,7 @@ export class Surface {
     return canvas;
   }
 
-  #drawShip(pen: CanvasRenderingContext2D, x: number, lift: number, tint: Tint, hp: number, lamps: Lamp[], name: string) {
+  #drawShip(pen: CanvasRenderingContext2D, id: string, x: number, lift: number, tint: Tint, hp: number, lamps: Lamp[], name: string) {
     const ground = this.#world.ground[Math.floor(wrapX(x) / TILE)] * TILE;
     const [sx, sy] = [this.#sx(x), this.#sy(ground - lift)];
     if (sx < -40 || sx > this.#width + 40) return;
@@ -956,7 +1239,9 @@ export class Surface {
         pen.fillRect(sx + side * 6 - 2, sy - 1, 4, 1);
       }
     }
-    putShip(pen, sx, sy - 14, -Math.PI / 2, tint, hp, 1);
+    const rows = this.#host.shipRows(id);
+    if (rows) putDrawnShip(pen, rows, sx, sy - Math.round(rows[0].length / 2) - 2, -Math.PI / 2, hp, 1);
+    else putShip(pen, sx, sy - 14, -Math.PI / 2, tint, hp, 1);
     lamps.push({ x: sx, y: sy - 14, power: 0.9 });
     if (name) this.#host.label(name, sx, sy - 32, 19, tint.light);
   }
@@ -1010,7 +1295,7 @@ export class Surface {
       pen.fillRect(x - width / 2, y, Math.round(width * Math.max(0, share)), 2);
     };
     for (const mob of this.#mobs) {
-      const { hp } = MOBS[mob.type];
+      const { hp } = statsOf(mob);
       if (mob.hp >= hp) continue;
       const wide = mob.type === GUARDIAN ? 34 : 12;
       bar(this.#sx(mob.x), this.#sy(mob.y - mob.height) - 7, wide, mob.hp / hp, '#e5304a');
@@ -1051,6 +1336,8 @@ export class Surface {
       if (!this.relics.has(this.planet)) guides.unshift([{ x: world.relic.x, y: world.relic.y - 12 }, GOLD, 'Relic']);
       guides.unshift([{ x: this.shipX, y: this.#shipY - 14 }, this.#host.tint(), 'Ship']);
     }
+    const goal = this.#host.goal();
+    if (goal) guides.push([goal, GOLD, goal.name]);
     guides.forEach(guide);
     putGem(pen, 11, 32);
     this.#host.label(String(this.crystals), 22 + String(this.crystals).length, 35, 20, '#d6fff4');

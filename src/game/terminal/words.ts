@@ -61,7 +61,7 @@ type View = {
   can: { land: string | null; takeOff: boolean; rocket: boolean };
   players: (Partial<Spot> & { name: string; agent: boolean; coop: string; place: string; hearts?: number; vx?: number; vy?: number; aboard?: boolean; shielded?: boolean })[];
   you: {
-    name: string; kills: number; rockets: number; crystals: number; relics: string[]; upgrades: string[]; shipHearts: number;
+    name: string; gadget: { name: string; ready: boolean } | null; kills: number; rockets: number; crystals: number; relics: string[]; upgrades: string[]; shipHearts: number;
     alive: boolean; hearts: number; x: number; y: number; vx: number; vy: number;
     heading?: number; shielded?: boolean; boosting?: boolean; phase?: string; onGround?: boolean; fuel?: number;
   };
@@ -72,7 +72,12 @@ type View = {
   ship?: Spot;
   relic?: (Spot & { name: string }) | null;
   lostCrystals?: (Spot & { amount: number }) | null;
-  creatures?: (Spot & { kind: string; hearts: number })[];
+  creatures?: (Spot & { kind: string; hearts: number; by?: string; says?: string })[];
+  signs?: (Spot & { text: string })[];
+  blocks?: number;
+  arena?: string;
+  quest?: (Partial<Spot> & { title: string; by: string; step: number; of: number; goal: string; defeat?: string; place?: number }) | null;
+  gadgetsAtYou?: (Spot & { what: string; flying: number })[];
   chests?: Spot[];
   shots?: (Spot & { flying: number })[];
   shop?: { item: string; about: string; cost: number }[];
@@ -85,6 +90,8 @@ const speed = (vx = 0, vy = 0) => {
   const fast = Math.round(Math.hypot(vx, vy));
   return fast < 5 ? 'standing still' : `moving ${fast}/s towards ${(Math.round((Math.atan2(vy, vx) * 180) / Math.PI) + 360) % 360}°`;
 };
+/** Texts that other players wrote */
+const quote = (text: string) => JSON.stringify(text);
 const count = (amount: number, thing: string) => `${amount} ${thing}${amount === 1 ? '' : 's'}`;
 const list = (title: string, items: string[] = []) => (items.length ? [`${title}: ${items.join('; ')}`] : []);
 
@@ -111,6 +118,8 @@ export function describe(seen: object): string {
       `Have: ${count(you.crystals, 'crystal')}, ${count(you.rockets, landed ? 'bomb' : 'rocket')}, ${count(you.kills, 'kill')}`,
       landed && `ship ${you.shipHearts} of 5 hearts`,
       you.upgrades.length && `upgrades: ${you.upgrades.join(', ')}`,
+      landed && `${view.blocks} blocks to build`,
+      you.gadget && `gadget ${quote(you.gadget.name)} ${you.gadget.ready ? 'ready' : 'reloading'}`,
       `relics ${you.relics.length} of 4${you.relics.length ? ` (${you.relics.join(', ')})` : ''}`,
     ].filter(Boolean).join(', '),
   );
@@ -132,10 +141,17 @@ export function describe(seen: object): string {
   if (players.length) lines.push(...list('Players', players));
   else lines.push(!view.online ? 'Players: none, not connected' : view.connecting ? 'Players: connecting to somebody' : 'Players: nobody else yet');
 
+  if (view.quest) {
+    const { title, by, step, of, goal, direction, distance } = view.quest;
+    lines.push(`Quest ${quote(title)} by ${by}: goal ${step} of ${of} is ${quote(goal)}${distance === undefined ? '' : `, ${at({ direction: direction!, distance })}`}`);
+  }
+  lines.push(...list('Signs', view.signs?.map((one) => `${quote(one.text)} ${at(one)}`)));
+
   lines.push(...list('Rockets chasing you', view.rocketsAfterYou?.map(at)));
   const flying = (shot: Spot & { flying: number }) => `${at(shot)} flying to ${shot.flying}°`;
+  lines.push(...list('Gadgets flying at you', view.gadgetsAtYou?.map((one) => `${quote(one.what)} ${flying(one)}`)));
   lines.push(...list('Bullets', view.bullets?.map(flying)), ...list('Shots at you', view.shots?.map(flying)));
-  lines.push(...list('Creatures', view.creatures?.map((one) => `${one.kind}, ${count(one.hearts, 'heart')}, ${at(one)}`)));
+  lines.push(...list('Creatures', view.creatures?.map((one) => `${one.by ? quote(one.kind) : one.kind}, ${count(one.hearts, 'heart')}, ${at(one)}${one.by ? `, made by ${one.by}` : ''}${one.says ? `, says ${quote(one.says)}` : ''}`)));
   lines.push(...list('Planets', view.planets?.map((one) => `${one.name} ${at(one)}${one.relicFound ? ' (relic found)' : ''}`)));
   lines.push(...list('Crates', view.crates?.slice(0, 5).map((one) => `${one.holds} ${at(one)}`)));
   if (view.relic) lines.push(`Relic: ${view.relic.name}, ${at(view.relic)}`);
@@ -145,6 +161,23 @@ export function describe(seen: object): string {
   lines.push(...list('Workshop', view.shop?.map(({ item, about, cost }) => `${item} ${cost} crystals (${about})`)));
   if (view.map) lines.push(...view.map);
   return lines.join('\n');
+}
+
+/** `drawing.txt name=Goldfish`, a JSON file, or JSON right away. `read` opens a file. */
+export function parseMaking(args: string[], read: (file: string) => string): Record<string, unknown> {
+  const text = args.join(' ').trim();
+  if (text.startsWith('{')) return JSON.parse(text);
+  if (text.startsWith('[')) return { rows: JSON.parse(text) };
+  const [file, ...more] = args;
+  if (!file) throw new Error('This needs a file with a drawing or JSON, or the JSON itself. See help.');
+  const content = read(file);
+  const data = content.trimStart().startsWith('{') ? JSON.parse(content) : { rows: content };
+  for (const part of more) {
+    const [, name, value] = /^(\w+)=(.*)$/s.exec(part) ?? [];
+    if (!name) throw new Error(`I don't know "${part}". Add values like name=Goldfish.`);
+    data[name] = value !== '' && Number.isFinite(Number(value)) ? Number(value) : value;
+  }
+  return data;
 }
 
 /** Quotes what others write, so it can't pass as part of the game's own text. */

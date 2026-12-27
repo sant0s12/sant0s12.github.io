@@ -6,6 +6,8 @@
  * Positions are in pixels of the art. `x` is the middle of a body, `y` its feet.
  */
 
+import { creatureCost, type Creature } from './creations.ts';
+
 export const TILE = 8;
 export const COLUMNS = 192;
 export const ROWS = 104;
@@ -20,14 +22,20 @@ export const ORE = 4;
 export const BRICK = 5;
 export const LAVA = 6;
 export const CORE = 7;
-/** Shots it takes to break each kind of block. */
+/** Blocks that players placed: this plus the number of the color */
+export const PAINT = 8;
+export const PAINTS = 16;
+/** Shots it takes to break each kind of block. What players built breaks with one. */
 const HARDNESS = [0, 1, 1, 2, 2, 3, Infinity, Infinity];
+const hardnessOf = (block: number) => HARDNESS[block] ?? 1;
 
 export const SLIME = 0;
 export const CRAWLER = 1;
 export const FLYER = 2;
 export const GUARDIAN = 3;
 export const HUNTER = 4;
+/** Made by a player, see `Creature` */
+export const CUSTOM = 5;
 
 export type Planet = {
   name: string;
@@ -94,6 +102,8 @@ export const wrapColumn = (column: number) => ((column % COLUMNS) + COLUMNS) % C
 
 type Spot = { x: number; y: number };
 
+export type Edit = { block: number; changes: number };
+
 export type World = {
   planet: number;
   blocks: Uint8Array;
@@ -110,8 +120,13 @@ export type World = {
   relic: Spot;
   /** Can't be broken: the ground under ships, chests and relics */
   fixed: Set<number>;
-  /** Broken blocks */
-  dug: Set<number>;
+  /** Nothing can be built here: landing places, and around chests and relics */
+  keep: Set<number>;
+  /**
+   * What players changed. The higher number of changes wins, then the higher
+   * block, so everyone ends up with the same, in whatever order they hear of it.
+   */
+  edits: Map<number, Edit>;
 };
 
 export const PAD = 4; // columns on each side of the middle
@@ -230,7 +245,15 @@ export function buildWorld(planet: number): World {
   for (const pad of pads) for (let dx = -PAD; dx <= PAD; dx++) for (let dy = 0; dy < 2; dy++) fixed.add(at(pad + dx, ground[pad] + dy));
   for (const { x, y } of [...chests, relic]) fixed.add(at(Math.floor(x / TILE), y / TILE));
 
-  return { planet, blocks, cracks: new Map(), ground, pads, chests, glows, plants, relic, fixed, dug: new Set() };
+  const keep = new Set<number>();
+  const free = (column: number, row: number, half: number, height: number) => {
+    for (let dx = -half; dx <= half; dx++) for (let dy = 0; dy < height; dy++) keep.add(at(column + dx, row - dy));
+  };
+  for (const pad of pads) free(pad, ground[pad] - 1, PAD, 12);
+  for (const { x, y } of chests) free(Math.floor(x / TILE), y / TILE - 1, 1, 2);
+  free(relicColumn, relic.y / TILE - 1, 3, 4);
+
+  return { planet, blocks, cracks: new Map(), ground, pads, chests, glows, plants, relic, fixed, keep, edits: new Map() };
 }
 
 // ── Blocks ──────────────────────────────────────────────────────────────────
@@ -245,22 +268,48 @@ const solidAt = (world: World, x: number, y: number) =>
 export function breakBlock(world: World, index: number): number {
   const block = world.blocks[index];
   if (!isSolid(block) || block === CORE || world.fixed.has(index)) return AIR;
-  world.blocks[index] = AIR;
-  world.cracks.delete(index);
-  world.dug.add(index);
+  change(world, index, AIR);
   return block;
+}
+
+function change(world: World, index: number, block: number) {
+  world.edits.set(index, { block, changes: (world.edits.get(index)?.changes ?? 0) + 1 });
+  world.blocks[index] = block;
+  world.cracks.delete(index);
+}
+
+export const isBuilt = (block: number) => block >= PAINT;
+export const canBuild = (world: World, index: number) => world.blocks[index] === AIR && !world.keep.has(index) && index >= COLUMNS;
+
+/** Places a block of a color. Returns whether there was room. */
+export function build(world: World, index: number, paint: number) {
+  if (!canBuild(world, index)) return false;
+  change(world, index, PAINT + paint);
+  return true;
+}
+
+/** Takes over a change that somebody else made. Returns whether it was news. */
+export function applyEdit(world: World, index: number, { block, changes }: Edit) {
+  if (world.fixed.has(index) || (block !== AIR && world.keep.has(index)) || world.blocks[index] === CORE) return false;
+  const old = world.edits.get(index);
+  if (old && (old.changes > changes || (old.changes === changes && old.block >= block))) return false;
+  world.edits.set(index, { block, changes });
+  world.cracks.delete(index);
+  const same = world.blocks[index] === block;
+  world.blocks[index] = block;
+  return !same;
 }
 
 /** Weakens a block. Returns true once it should break. */
 export function crack(world: World, index: number, power: number) {
-  const hardness = HARDNESS[world.blocks[index]];
+  const hardness = hardnessOf(world.blocks[index]);
   if (!isSolid(world.blocks[index]) || hardness === Infinity || world.fixed.has(index)) return false;
   const damage = (world.cracks.get(index) ?? 0) + power;
   world.cracks.set(index, damage);
   return damage >= hardness;
 }
 export const crackShare = (world: World, index: number) =>
-  Math.min(1, (world.cracks.get(index) ?? 0) / HARDNESS[world.blocks[index]]);
+  Math.min(1, (world.cracks.get(index) ?? 0) / hardnessOf(world.blocks[index]));
 
 /** All blocks a blast at this point breaks */
 export function blastBlocks(world: World, x: number, y: number, radius: number) {
@@ -438,7 +487,9 @@ export const zapHits = (zap: Zap, body: { x: number; y: number; width: number; h
 
 // ── Creatures ───────────────────────────────────────────────────────────────
 
-export type Mob = Body & { id: number; type: number; hp: number; timer: number; facing: number; clock: number };
+/** What a player made up, and where it lives */
+export type Made = { creature: Creature; owner: string; x: number; y: number };
+export type Mob = Body & { id: number; type: number; hp: number; timer: number; facing: number; clock: number; reload?: number; made?: Made };
 
 export const MOBS = [
   { name: 'a slime', hp: 3, width: 11, height: 8, damage: 1, loot: 2 },
@@ -446,17 +497,68 @@ export const MOBS = [
   { name: 'a stinger', hp: 2, width: 10, height: 8, damage: 1, loot: 2 },
   { name: 'the Guardian', hp: 60, width: 26, height: 26, damage: 2, loot: 14 },
   { name: 'Bot', hp: 5, width: PILOT_WIDTH, height: PILOT_HEIGHT, damage: 0, loot: 4 },
+  { name: 'a creature', hp: 60, width: 14, height: 10, damage: 0, loot: 0 },
 ];
+/** Hearts, size, damage and crystals, also of creatures that players made */
+export const statsOf = ({ type, made }: Pick<Mob, 'type' | 'made'>) => {
+  if (!made) return MOBS[type];
+  const { creature } = made;
+  return {
+    name: creature.name, hp: creature.hearts, width: Math.max(4, creature.rows[0].length - 2), height: Math.max(4, creature.rows.length - 1),
+    damage: creature.damage, loot: Math.min(12, Math.ceil(creatureCost(creature) / 4)),
+  };
+};
 
-export function makeMob(id: number, type: number, x: number, y: number): Mob {
-  const { hp, width, height } = MOBS[type];
-  return { id, type, x: wrapX(x), y, vx: 0, vy: 0, width, height, grounded: false, hp, timer: 1, facing: 1, clock: 0 };
+export function makeMob(id: number, type: number, x: number, y: number, made?: Made): Mob {
+  const { hp, width, height } = statsOf({ type, made });
+  return { made, id, type, x: wrapX(x), y, vx: 0, vy: 0, width, height, grounded: false, hp, timer: 1, facing: 1, clock: 0 };
 }
 
 type Prey = { x: number; y: number };
 
+const PACE = [0, 0.55, 0.8, 1.1, 1.5, 2];
+
+/** Creatures that players made move like the others, only slower or faster. */
+function stepMade(world: World, mob: Mob, made: Made, prey: Prey | null, dt: number, random: () => number): number[] {
+  const { creature } = made;
+  const near = prey && Math.hypot(deltaX(mob.x, prey.x), prey.y - mob.y) < 260 ? prey : null;
+  const reload = Math.max(1.2, 2.6 - creature.speed * 0.25);
+  if (creature.moves === 'guards') {
+    // Around its home, a bit towards whoever comes close
+    const angle = mob.clock * 0.7 * PACE[creature.speed];
+    const towards = near ? Math.max(-40, Math.min(40, deltaX(made.x, near.x) * 0.4)) : 0;
+    const goal = { x: made.x + towards + Math.cos(angle) * 34, y: made.y - 14 + Math.sin(angle * 2) * 9 };
+    mob.vx = deltaX(mob.x, goal.x) * 1.6 * PACE[creature.speed];
+    mob.vy = (goal.y - mob.y) * 1.6 * PACE[creature.speed];
+    mob.clock += dt;
+    moveBody(world, mob, dt);
+  } else if (creature.moves === 'stands') {
+    mob.vx *= Math.exp(-8 * dt);
+    mob.vy = Math.min(320, mob.vy + PLANETS[world.planet].gravity * dt);
+    mob.clock += dt;
+    moveBody(world, mob, dt);
+  } else {
+    const type = { hops: SLIME, walks: CRAWLER, flies: FLYER }[creature.moves];
+    const timer = mob.timer;
+    mob.made = undefined;
+    mob.type = type;
+    stepMob(world, mob, near, dt * PACE[creature.speed], random);
+    mob.type = CUSTOM;
+    mob.made = made;
+    if (type !== SLIME) mob.timer = timer;
+  }
+  if (near && Math.abs(deltaX(mob.x, near.x)) > 2) mob.facing = Math.sign(deltaX(mob.x, near.x));
+  mob.reload = (mob.reload ?? reload) - dt;
+  const top = mob.y - mob.height / 2;
+  if (!creature.shoots || mob.reload > 0 || !near || !canSee(world, mob.x, top, near.x, near.y - 7)) return [];
+  mob.reload = reload;
+  const aim = Math.atan2(near.y - 7 - top, deltaX(mob.x, near.x));
+  return Array.from({ length: creature.shoots }, (_, i) => aim + (i - (creature.shoots - 1) / 2) * 0.28);
+}
+
 /** Moves a creature towards its prey. Returns the angles it shoots at. */
 export function stepMob(world: World, mob: Mob, prey: Prey | null, dt: number, random = Math.random): number[] {
+  if (mob.made) return stepMade(world, mob, mob.made, prey, dt, random);
   const { gravity } = PLANETS[world.planet];
   mob.timer -= dt;
   mob.clock += dt;
@@ -525,6 +627,24 @@ export function stepMob(world: World, mob: Mob, prey: Prey | null, dt: number, r
     }
   }
   return shots;
+}
+
+/** Keeps creatures from standing inside each other. */
+export function spreadMobs(world: World, mobs: Mob[], dt: number) {
+  mobs.forEach((a, i) => {
+    for (const b of mobs.slice(i + 1)) {
+      if (a.type === GUARDIAN || b.type === GUARDIAN) continue;
+      const dx = deltaX(a.x, b.x);
+      const reach = (a.width + b.width) / 2;
+      if (Math.abs(dx) >= reach || a.y - a.height > b.y || b.y - b.height > a.y) continue;
+      const push = (reach - Math.abs(dx)) * Math.min(1, dt * 5);
+      const side = dx || (a.id < b.id ? 1 : -1);
+      for (const [mob, way] of [[a, -1], [b, 1]] as const) {
+        const x = mob.x + Math.sign(side) * way * push * 0.5;
+        if (!isBlocked(world, x, mob.y, mob.width, mob.height)) mob.x = wrapX(x);
+      }
+    }
+  });
 }
 
 /** A free place for a creature near somebody, but not in plain sight */
@@ -612,31 +732,44 @@ export function parsePilot(data: unknown): RemotePilot | null {
   };
 }
 
-export type RemoteZap = { planet: number; x: number; y: number; angle: number; kind: number };
+/** `mob` is the creature it comes from, if one shot it. */
+export type RemoteZap = { planet: number; x: number; y: number; angle: number; kind: number; mob?: number };
 
 export function parseZap(data: unknown): RemoteZap | null {
-  if (!numbers(data, 5, 5) || !isPlanet(data[0])) return null;
-  const [planet, x, y, angle, kind] = data;
+  if (!numbers(data, 5, 6) || !isPlanet(data[0])) return null;
+  const [planet, x, y, angle, kind, mob] = data;
   if (![PLAIN, STRONG, SPIT, BOMB].includes(kind)) return null;
-  return { planet, x: wrapX(x), y: limitY(y), angle, kind };
+  return { planet, x: wrapX(x), y: limitY(y), angle, kind, mob };
 }
 
-/** Blocks sent at once. Longer lists are split. */
-export const MAX_DUG = 150;
+/** Changes sent at once. Longer lists are split. */
+export const MAX_EDITS = 100;
+/** Nobody changes one block more often than this. */
+const MAX_CHANGES = 100_000;
+export type RemoteEdit = Edit & { index: number };
 
-export function parseDug(data: unknown): { planet: number; blocks: number[] } | null {
-  if (!numbers(data, 2, MAX_DUG + 1) || !isPlanet(data[0])) return null;
-  const blocks = data.slice(1);
-  if (!blocks.every((n) => Number.isInteger(n) && n >= 0 && n < COLUMNS * ROWS)) return null;
-  return { planet: data[0], blocks };
+export const packEdits = (planet: number, edits: RemoteEdit[]): number[] => [planet, ...edits.flatMap(({ index, block, changes }) => [index, block, changes])];
+
+/** Which blocks changed: index, the new block, and how often it changed so far */
+export function parseEdits(data: unknown): { planet: number; edits: RemoteEdit[] } | null {
+  if (!numbers(data, 4, 1 + MAX_EDITS * 3) || !isPlanet(data[0]) || data.length % 3 !== 1) return null;
+  const edits: RemoteEdit[] = [];
+  for (let i = 1; i < data.length; i += 3) {
+    const [index, block, changes] = data.slice(i, i + 3);
+    if (![index, block, changes].every((n) => Number.isInteger(n) && n >= 0)) return null;
+    if (index >= COLUMNS * ROWS || changes < 1 || changes > MAX_CHANGES) return null;
+    if (block !== AIR && (block < PAINT || block >= PAINT + PAINTS)) return null;
+    edits.push({ index, block, changes });
+  }
+  return { planet: data[0], edits };
 }
 
 export type RemoteMob = { id: number; type: number; x: number; y: number; facing: number; hp: number };
-export const MAX_MOBS = 14;
+export const MAX_MOBS = 30;
 
 export const packMobs = (planet: number, mobs: Mob[]): number[] => [
   planet,
-  ...mobs.slice(0, MAX_MOBS).flatMap((m) => [m.id, m.type, Math.round(m.x), Math.round(m.y), m.facing, m.hp]),
+  ...mobs.slice(-MAX_MOBS).flatMap((m) => [m.id, m.type, Math.round(m.x), Math.round(m.y), m.facing, m.hp]),
 ];
 
 export function parseMobs(data: unknown): { planet: number; mobs: RemoteMob[] } | null {

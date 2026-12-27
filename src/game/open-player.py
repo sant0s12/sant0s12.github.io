@@ -1,6 +1,7 @@
 """A Starfolly player in plain Python. Needs `pip install websockets`, nothing else.
+The messages and rules are explained at https://delossantos.ch/play-protocol.md
 
-    python3 open-player.py YourName
+    python3 play-example.py YourName
 """
 import asyncio, hashlib, json, math, os, random, sys, time
 import websockets
