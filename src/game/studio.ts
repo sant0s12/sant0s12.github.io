@@ -176,7 +176,9 @@ export class Studio {
       const text = JSON.stringify(shortThing(gift.thing));
       this.#things = [JSON.parse(text), ...this.#things.filter((one) => JSON.stringify(one) !== text)];
       this.#pick(0);
+      this.#editing = false;
       this.#saveThings();
+      if (this.open && this.#tab === 'things') this.#show();
       return;
     }
     if ('ship' in gift) this.#drafts.ship = structuredClone(gift.ship);
