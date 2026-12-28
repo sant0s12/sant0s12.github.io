@@ -438,6 +438,7 @@ async function start(online: boolean, name = nameInput.value, anythingGoes = fal
         // Right after joining, the others correct what we remember, wherever they are.
         const corrects = rule === REMOVED && performance.now() - startedAt < 60_000;
         if (!corrects && !fair(id, referee.act(id, placed.planet, surface.things.freesUp(thing, rule), performance.now()))) return;
+        freeIfMoved(thing, rule);
         surface.things.heard(thing, rule, value, surface.planet);
       },
       introduction: () => [
@@ -793,6 +794,8 @@ stage.addEventListener('contextmenu', (event) => playing && event.preventDefault
 /** The color to build with, or empty */
 let building = '';
 let drawing = -1;
+/** Somebody put one end of a portal, and is walking to where the other goes. */
+let otherEnd = false;
 
 /** Draws blocks, or moves the thing that's about to be placed. */
 function drawAt(event: PointerEvent) {
@@ -801,6 +804,13 @@ function drawAt(event: PointerEvent) {
   const [x, y] = [(event.clientX - box.left) * size, (event.clientY - box.top) * size];
   if (surface.ghost) Object.assign(surface.ghost, { x, y });
   else surface.buildAt(x, y, building);
+}
+
+/** What a lift does to everybody on it is no foul of theirs. */
+function freeIfMoved(id: number, rule: number) {
+  const { things } = surface;
+  const planet = things.get(id)?.planet;
+  if (planet !== undefined && things.isForAll(id, rule) && things.freesUp(id, rule)) referee.freeAll(planet, performance.now());
 }
 
 /** Lets somebody choose where a thing goes, as often as they like. */
@@ -828,7 +838,16 @@ function startPlacing(thing: Thing) {
   const done = button('Cancel', stopBuilding);
   const put = button('Put it here', () => {
     try {
-      if (!surface.putGhost()) return;
+      const placed = surface.putGhost();
+      if (!placed) return;
+      if (surface.things.isHalf(placed)) {
+        surface.ghost = null;
+        otherEnd = true;
+        text.textContent = `One more ${thing.name}! Walk to where this one should lead.`;
+        done.textContent = 'Later';
+        put.replaceWith(button('Put it here', () => startPlacing(thing), true));
+        return;
+      }
       text.textContent = 'There it is. Another one?';
       done.textContent = 'Done';
     } catch (error) {
@@ -843,6 +862,7 @@ function stopBuilding() {
   building = '';
   drawing = -1;
   surface.ghost = null;
+  otherEnd = false;
   builder.hidden = true;
 }
 
@@ -1171,6 +1191,7 @@ const surface: Surface = new Surface({
     addLine(`${capitalize(describeKiller(by))} killed you`);
   },
   isHidden: (id) => making.isHidden(id),
+  setOff: (id, rule) => freeIfMoved(id, rule),
   shipRows: (id) => making.shipOf(id)?.rows ?? null,
   defeated: (name, owner) => making.defeated(name, owner),
   selfName: () => selfName,
@@ -1357,7 +1378,7 @@ function updateButtons() {
   if (!surface.atShip) shopPanel.hidden = true;
   updateShop();
   const weapon = surface.active ? 'Bomb' : 'Rocket';
-  if ((building || surface.ghost) && !(surface.active && surface.phase === 'foot' && surface.pilot.respawn <= 0)) stopBuilding();
+  if ((building || surface.ghost || otherEnd) && !(surface.active && surface.phase === 'foot' && surface.pilot.respawn <= 0)) stopBuilding();
   if (building) $('blocks-left').textContent = `${surface.blocks} blocks. Draw above.`;
   gadgetButton.style.setProperty('--ready', `${Math.round((1 - making.reloading) * 100)}%`);
   set(gadgetButton, making.gadget && builder.hidden ? making.gadget.name : '');
@@ -2070,6 +2091,8 @@ function look() {
   for (const mob of mobs) mark(mob, mob.type === GUARDIAN ? 'G' : 'm');
   for (const { pilot: other } of landedPlayers().values()) if (other.planet === surface.planet && !other.aboard) mark(other, 'P');
   mark(pilot, '@');
+  const things = near(seen.things.map(({ middle, x, y: _y, ...one }) => ({ ...one, ...toward(x, middle + 7) })), Infinity, 45);
+  const closeThings = Math.min(8, things.filter(({ distance }) => distance <= 400).length);
   const view = near(mobs.map((mob) => ({ kind: MOBS[mob.type].name, hearts: mob.hp, ...toward(mob.x, mob.y - mob.height / 2 + 7) })), 260, 12);
   return {
     ...common,
@@ -2086,7 +2109,9 @@ function look() {
     shots: near(shots.map(({ x, y, vx, vy }) => ({ ...toward(x, y + 7), flying: degrees(Math.atan2(vy, vx)) })), 200, 10),
     signs: near(seen.signs.map(({ x, y, text }) => ({ text, ...toward(x, y) })), 260, 6),
     // What it's made of only for the closest ones, or this gets long
-    things: near(seen.things.map(({ middle, x, y: _y, ...one }) => ({ ...one, ...toward(x, middle + 7) })), 400, 20).map(({ thing, ...one }, i) => (i < 3 ? { ...one, thing } : one)),
+    things: things.slice(0, closeThings).map(({ thing, ...one }, i) => (i < 3 ? { ...one, thing } : one)),
+    // The rest is still there, too
+    thingsFurtherAway: things.slice(closeThings).map(({ name, by, direction, distance }) => ({ name, by, direction, distance })),
     blocks: seen.blocks,
     // Only where they can buy something
     shop: SHOP.filter(({ id }) => surface.atShip && !surface.upgrades.has(id)).map(({ id, name, about, cost }) => ({ item: id, name, about, cost })),

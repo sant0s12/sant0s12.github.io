@@ -1,5 +1,5 @@
 /** Short tunes. Nothing in the game makes a sound except for things that players made. */
-import type { Voice } from './things';
+import type { Voice } from './things.ts';
 
 const KEY = 'play-sound';
 const STEPS: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };

@@ -53,6 +53,8 @@ type Host = {
   hurt(by: string, hearts: number): void;
   takeOff(planet: number): void;
   isHidden(id: string): boolean;
+  /** We run a rule of a thing. */
+  setOff(id: number, rule: number): void;
   /** The drawing of somebody's ship */
   shipRows(id: string): string[] | null;
   /** Somebody shot a thing to pieces. */
@@ -79,6 +81,9 @@ type Drop = Body & { kind: 'crystal' | 'heart' | 'rocket'; age: number };
 const BLOCKS = 300;
 const BLOCKS_PER_SECOND = 8;
 const BUILD_REACH = 400;
+/** How far creatures stay from things that stand here, and how close to one players are left alone */
+const KEPT = 150;
+const SHELTER = 110;
 /** How far a thing throws, per step of `push` */
 const PUSH = 46;
 const SIGNS_KEPT = 60;
@@ -173,7 +178,10 @@ export class Surface {
       },
       around: () => [...(alive() ? [this.pilot] : []), ...[...this.#here().values()].flatMap(({ pilot }) => (pilot.aboard || pilot.hp <= 0 ? [] : [pilot]))],
       sendThing: host.sendThing,
-      sendAct: (id, rule, value, to) => host.connection()?.sendAct(id, rule, value, to),
+      sendAct: (id, rule, value, to) => {
+        host.setOff(id, rule);
+        host.connection()?.sendAct(id, rule, value, to);
+      },
       hurt: (hearts, by) => this.#hurt(hearts, by, 0),
       heal: (hearts) => void (this.pilot.hp = Math.min(PILOT_HP, this.pilot.hp + hearts)),
       push: (x, y) => {
@@ -838,7 +846,12 @@ export class Surface {
       this.#spawn(world, prey, dt, now);
       for (const mob of this.#mobs) {
         const target = closest(mob.x, mob.y);
-        for (const angle of stepMob(world, mob, target?.p ?? null, dt)) {
+        // They leave alone what players built up, and whoever is there
+        const wild = mob.type < GUARDIAN;
+        const home = wild && this.things.isKept(this.planet, mob.x, mob.y, KEPT);
+        const sheltered = wild && target && this.things.isKept(this.planet, target.p.x, target.p.y, SHELTER);
+        const goal = home ? { x: wrapX(mob.x + (deltaX(home.x, mob.x) < 0 ? -200 : 200)), y: mob.y } : sheltered ? null : (target?.p ?? null);
+        for (const angle of stepMob(world, mob, goal, dt)) {
           const y = mob.y - mob.height / 2;
           if (mob.type === HUNTER) this.#zaps.push(makeZap(mob.x, y, angle, PLAIN, BOT));
           else this.#fire(mob.x, y, angle, SPIT, this.#mobName(mob.id), mob.id);
@@ -902,17 +915,17 @@ export class Surface {
     }
     this.#nextMob -= dt;
     if (this.#nextMob > 0 || !prey.length) return;
-    this.#nextMob = 1.2 + Math.random() * 1.6;
+    this.#nextMob = 2.5 + Math.random() * 3;
     const around = prey[Math.floor(Math.random() * prey.length)];
     const deep = around.y / TILE - world.ground[Math.floor(around.x / TILE)] > 12;
     // Around the ship it's quiet, so newcomers can look around and build.
     if (!deep && Math.abs(deltaX(around.x, this.shipX)) < 110) return;
     const near = this.#mobs.filter((mob) => mob.type < GUARDIAN && Math.abs(deltaX(mob.x, around.x)) < 300).length;
-    if (near >= (deep ? 5 : 2) || this.#mobs.length > 9) return;
+    if (near >= (deep ? 3 : 1) || this.#mobs.length > 6 || this.things.isKept(this.planet, around.x, around.y, SHELTER)) return;
     const types = PLANETS[this.planet].mobs;
     const type = types[Math.floor(Math.random() * types.length)];
     const den = findDen(world, around, type);
-    if (den && Math.abs(deltaX(den.x, this.shipX)) > 170) this.#mobs.push(makeMob(this.#newId(), type, den.x, den.y));
+    if (den && Math.abs(deltaX(den.x, this.shipX)) > 170 && !this.things.isKept(this.planet, den.x, den.y, KEPT)) this.#mobs.push(makeMob(this.#newId(), type, den.x, den.y));
   }
 
   #guardianFell(planet: number, now: number) {

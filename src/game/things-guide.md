@@ -64,7 +64,7 @@ Every rule has a `when`, and one or more things to do. They all happen at once. 
 | `"float": 5`, `"fast": 5` | Makes the player light or fast for that many seconds |
 | `"give": {…}` | A gadget to shoot with: `{"name", "rows" (at most 11 × 11), "damage": 0 to 3, "speed": 1 to 10, "count": 1 to 8, "bounce": 0 to 5, "blast": 0 to 3, "push": 0 to 5, "trail": "r" (leaves blocks), "reload": 1 to 10}`. A strong one needs a long `reload`. |
 | `"become": "open"` | Changes to one of its `looks`. `start` is the normal one. |
-| `"move": [0, -3]` | Moves the thing by that many blocks |
+| `"move": [0, -3]` | Moves the thing by that many blocks, with whoever stands on it if it's `solid` |
 | `"make": "Egg"` | Makes one of its `parts`, `"at": [2, -1]` blocks away |
 | `"shoot": 3` | 1 to 5 shots at the closest player. They only hurt whoever attacked it before. |
 | `"explode": 2` | Blows a hole into the ground, 1 to 4 blocks |
@@ -78,7 +78,8 @@ With `touched`, `near`, `used`, `shot` and `hears`, it happens to the player who
 
 - A door is `solid`, and has a look that isn't. A switch sends a `signal`. A counter changes from look to look: `{"when": "shot", "if": "two", "become": "three"}`.
 - A changed look goes back with `{"when": "after 2", "if": "open", "become": "start"}`.
-- Two things with the same name and `"teleport"` to that name are a pair of portals.
+- Players on something `solid` go along when it moves, so a lift, a ferry or a whale to ride on just works.
+- Two things with the same name and `"teleport"` to that name are a pair of portals. **One alone does nothing**, so always place two.
 - Everything together is at most 6000 letters. It's fine to be small.
 - Children and somebody's future boss play here too, so keep it friendly.
 

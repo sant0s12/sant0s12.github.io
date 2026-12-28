@@ -1,7 +1,7 @@
 /** Pixel art, drawn from text grids and a bit of noise, so there are no image files. */
 
-import { COLORS } from './creations';
-import { damageOf, type Pickup } from './sim';
+import { COLORS } from './creations.ts';
+import { damageOf, type Pickup } from './sim.ts';
 
 type Palette = Record<string, string>;
 type Sprite = { rows: string[]; palette: Palette };

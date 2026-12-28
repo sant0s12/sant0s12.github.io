@@ -195,6 +195,11 @@ export class Referee {
     return null;
   }
 
+  /** A thing moved, threw or healed everybody close to it. */
+  freeAll(planet: number, now: number) {
+    for (const player of this.#players.values()) if (player.pilot?.planet === planet) player.freeUntil = now + FREE_TIME;
+  }
+
   /** Somebody uses a gadget. `place` is a planet, or -1 for space. */
   gadget(id: string, place: number, at: { x: number; y: number }, now: number): string | null {
     const player = this.#get(id, now);

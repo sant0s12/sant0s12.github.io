@@ -3,15 +3,15 @@
  * tells everybody, and each player decides what it does to them. Rules that
  * nobody sets off, like "every 2", belong to the player who moves the creatures.
  */
-import { putDrawn, putPicture } from './art';
-import { COLORS, supply, type Gadget } from './creations';
-import type { Lamp } from './ground-art';
-import { COLUMNS, CUSTOM, ROWS, TILE, deltaX, isBlocked, wrapX, zapHits, type Mob, type Pilot, type RemoteMob, type World, type Zap } from './planets';
-import { play } from './sound';
+import { putDrawn, putPicture } from './art.ts';
+import { COLORS, supply, type Gadget } from './creations.ts';
+import type { Lamp } from './ground-art.ts';
+import { COLUMNS, CUSTOM, ROWS, TILE, deltaX, isBlocked, wrapX, zapHits, type Mob, type Pilot, type RemoteMob, type World, type Zap } from './planets.ts';
+import { play } from './sound.ts';
 import {
   START, boxOf, checkThing, describeThing, frameOf, lookOf, makeMover, pushOut, shortThing, stepMover, triggerOf,
   type Rule, type Thing, type ThingMade,
-} from './things';
+} from './things.ts';
 
 export type Spot = { x: number; y: number };
 export type Placed = {
@@ -80,6 +80,8 @@ const REACH = 420;
 /** How things sign their shots and bites */
 export const signOf = (name: string) => `mob:${CUSTOM}:${name}`;
 
+const isPersonal = ({ when }: Rule) => ['touched', 'near', 'used', 'shot'].includes(triggerOf(when).on);
+
 export class ThingWorld {
   #host: Host;
   #all = new Map<number, Placed>();
@@ -90,6 +92,8 @@ export class ThingWorld {
   /** Rules that run because of us */
   #budget = supply(30, 14);
   #depth = 0;
+  /** What we stood on, and where it was, to go along when it moves */
+  #under: { id: number; x: number; top: number } | null = null;
 
   constructor(host: Host) {
     this.#host = host;
@@ -99,6 +103,7 @@ export class ThingWorld {
     this.#all.clear();
     this.#gone.clear();
     this.#enemies.clear();
+    this.#under = null;
   }
 
   // ── What there is ──
@@ -163,6 +168,8 @@ export class ThingWorld {
       since: 0, age: 0, hitAgo: 0, said: '', saidFor: 0, touching: false, close: false, waits: thing.rules.map(({ when }) => triggerOf(when).seconds), facing: 1,
     };
     this.#all.set(id, placed);
+    // What it asked for may be here now
+    for (const other of this.#all.values()) if (other.said.startsWith('needs a ') && !this.#misses(other)) other.saidFor = 0;
     this.#host.sparks(x, y - 8, 14, ['#ffffff', '#ff8ad8', '#7fd8f2', '#ffe15a']);
     return placed;
   }
@@ -219,7 +226,12 @@ export class ThingWorld {
   /** Whether what somebody did may do something to them that isn't possible otherwise */
   freesUp(id: number, index: number) {
     const rule = this.#all.get(id)?.thing.rules[index];
-    return rule !== undefined && Boolean(rule.teleport || rule.heal || rule.push || rule.fast || rule.float);
+    return rule !== undefined && Boolean(rule.teleport || rule.heal || rule.push || rule.fast || rule.float || rule.move);
+  }
+  /** Whether a rule is for everybody close, and not only for who set it off */
+  isForAll(id: number, index: number) {
+    const rule = this.#all.get(id)?.thing.rules[index];
+    return rule !== undefined && !isPersonal(rule);
   }
 
   isGone = (id: number) => this.#gone.has(id);
@@ -241,7 +253,6 @@ export class ThingWorld {
   #apply(one: Placed, rule: Rule, value: number, mine: boolean, here = one.planet) {
     const { host, middle } = { host: this.#host, middle: { x: one.x, y: one.y - boxOf(one.thing, one.look).height / 2 } };
     const self = host.whereIs(host.selfId());
-    const { on } = triggerOf(rule.when);
     if (rule.become && rule.become !== one.look) {
       one.look = rule.become;
       one.since = 0;
@@ -259,7 +270,7 @@ export class ThingWorld {
       if (rule.sparkle) host.sparks(middle.x, middle.y, 22, [...rule.sparkle].map((letter) => COLORS[letter]));
       if (rule.explode) host.explode(middle, rule.explode * TILE, mine);
       // Something that somebody touched only happens to them. The rest is for everybody close.
-      const personal = on === 'touched' || on === 'near' || on === 'used' || on === 'shot' ? mine : far < CLOSE + boxOf(one.thing, one.look).width / 2;
+      const personal = isPersonal(rule) ? mine : far < CLOSE + boxOf(one.thing, one.look).width / 2;
       if (personal && self) this.#affect(one, rule);
     }
     if (mine) {
@@ -288,14 +299,33 @@ export class ThingWorld {
     if (rule.give) host.give(rule.give);
     if (rule.hurt && this.isEnemy(one.thing.name)) host.hurt(rule.hurt, signOf(one.thing.name));
     if (!rule.teleport) return;
+    this.#under = null; // we go there, wherever it goes
     if (typeof rule.teleport !== 'string') return host.teleport({ x: one.x + rule.teleport[0] * TILE, y: one.y + rule.teleport[1] * TILE });
     const wanted = rule.teleport.toLowerCase();
     const others = this.#visible(one.planet).filter((other) => other !== one && other.thing.name.toLowerCase() === wanted);
     // The next one, so that a row of portals leads through all of them
     const to = others.sort((a, b) => a.id - b.id).find(({ id }) => id > one.id) ?? others[0];
-    if (!to) return;
+    if (!to) return void ([one.said, one.saidFor] = [this.#misses(one)!, 4]);
     to.touching = to.close = true; // or it would send us right back
     host.teleport({ x: to.x, y: to.y });
+  }
+
+  /** What a portal without another end lacks */
+  #misses(one: Placed): string | null {
+    for (const { teleport } of one.thing.rules) {
+      if (typeof teleport !== 'string') continue;
+      const wanted = teleport.toLowerCase();
+      if (this.#visible(one.planet).some((other) => other !== one && other.thing.name.toLowerCase() === wanted)) continue;
+      return wanted === one.thing.name.toLowerCase() ? 'needs a second one' : `needs a ${teleport}`;
+    }
+    return null;
+  }
+  /** Whether this is one end, and the same thing again would be the other */
+  isHalf = (one: Placed) => this.#misses(one) === 'needs a second one';
+
+  /** Creatures stay away from what players put here. Pets and fireworks don't count. */
+  isKept(planet: number, x: number, y: number, far: number): Placed | undefined {
+    return this.on(planet).find(({ thing, x: at, y: feet }) => !thing.life && (thing.moves === 'stays' || thing.moves === 'floats') && Math.hypot(deltaX(at, x), feet - y) < far);
   }
 
   #shoot(one: Placed, count: number, from: Spot) {
@@ -411,14 +441,34 @@ export class ThingWorld {
     }
   }
 
+  /** Takes us along if what we stand on has moved. Returns where we were before, as if it had always been there. */
+  #ride(world: World, pilot: Pilot, before: Spot): Spot {
+    const under = this.#under;
+    this.#under = null;
+    const one = under && this.#all.get(under.id);
+    if (!one || one.planet !== world.planet || !lookOf(one.thing, one.look).solid) return before;
+    const { width, height } = boxOf(one.thing, one.look);
+    const dx = deltaX(under.x, one.x);
+    const dy = one.y - height - under.top;
+    // Still on it, and not jumping off
+    const stands = Math.abs(before.y - under.top) < 1 && Math.abs(deltaX(under.x, before.x)) < (width + pilot.width) / 2 && pilot.vy >= 0;
+    if (!stands || (!dx && !dy)) return before;
+    const free = (x: number, y: number) => !isBlocked(world, x, y, pilot.width, pilot.height);
+    if (free(wrapX(pilot.x + dx), under.top + dy)) Object.assign(pilot, { x: wrapX(pilot.x + dx), y: under.top + dy });
+    else if (free(pilot.x, under.top + dy)) pilot.y = under.top + dy;
+    else return before;
+    return { x: pilot.x, y: pilot.y };
+  }
+
   /** What we stand on, and what we touch. `before` is where we were one step ago. */
   meet(world: World, pilot: Pilot, before: Spot) {
+    before = this.#ride(world, pilot, before);
     for (const one of this.#visible(world.planet)) {
       if (!this.#all.has(one.id)) continue;
       const box = { x: one.x, y: one.y, ...boxOf(one.thing, one.look) };
       const dx = Math.abs(deltaX(pilot.x, box.x)) - (box.width + pilot.width) / 2;
       const dy = Math.max(box.y - box.height - pilot.y, pilot.y - pilot.height - box.y);
-      if (lookOf(one.thing, one.look).solid) pushOut(world, pilot, before, box);
+      if (lookOf(one.thing, one.look).solid && pushOut(world, pilot, before, box)) this.#under = { id: one.id, x: box.x, top: box.y - box.height };
       const touches = dx < 1.5 && dy < 1.5;
       const close = Math.max(dx, dy) < CLOSE;
       // A bit of slack, or walking along something would touch it again and again
@@ -445,7 +495,7 @@ export class ThingWorld {
       lamps.push({ x, y: y - height / 2, power: one.thing.glow ? 0.95 : 0.35 });
       const close = Math.hypot(deltaX(me.x, one.x), me.y - one.y) < CLOSE + 20;
       if (one.saidFor > 0) speech(one.said, x, y - height - 9);
-      else if (close) label(one.thing.name, x, y - height - 9);
+      else if (close) label([one.thing.name, this.#misses(one)].filter(Boolean).join(' '), x, y - height - 9);
     }
   }
 
@@ -459,7 +509,7 @@ export class ThingWorld {
   view(planet: number, usable: Placed | null) {
     return this.#visible(planet).map((one) => ({
       id: one.id, name: one.thing.name, by: one.by, x: Math.round(one.x), y: Math.round(one.y), middle: one.y - boxOf(one.thing, one.look).height / 2,
-      look: one.look, hearts: one.hearts, usable: one === usable, says: one.saidFor > 0 ? one.said : '', does: describeThing(one.thing).join(' '), thing: shortThing(one.thing),
+      look: one.look, hearts: one.hearts, misses: this.#misses(one) ?? '', usable: one === usable, says: one.saidFor > 0 ? one.said : '', does: describeThing(one.thing).join(' '), thing: shortThing(one.thing),
     }));
   }
 

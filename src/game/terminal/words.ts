@@ -73,7 +73,8 @@ type View = {
   relic?: (Spot & { name: string }) | null;
   lostCrystals?: (Spot & { amount: number }) | null;
   creatures?: (Spot & { kind: string; hearts: number })[];
-  things?: (Spot & { name: string; by: string; look: string; usable: boolean; says: string; does: string })[];
+  things?: (Spot & { name: string; by: string; look: string; usable: boolean; misses: string; says: string; does: string })[];
+  thingsFurtherAway?: (Spot & { name: string; by: string })[];
   signs?: (Spot & { text: string })[];
   blocks?: number;
   arena?: string;
@@ -153,9 +154,10 @@ export function describe(seen: object): string {
   lines.push(...list('Gadgets flying at you', view.gadgetsAtYou?.map((one) => `${quote(one.what)} ${flying(one)}`)));
   lines.push(...list('Bullets', view.bullets?.map(flying)), ...list('Shots at you', view.shots?.map(flying)));
   lines.push(...list('Creatures', view.creatures?.map((one) => `${one.kind}, ${count(one.hearts, 'heart')}, ${at(one)}`)));
-  for (const one of view.things?.slice(0, 8) ?? []) {
-    lines.push(`Thing ${quote(one.name)}, ${at(one)}${one.by ? `, by ${one.by}` : ''}${one.look === 'start' ? '' : `, looks ${quote(one.look)}`}${one.says ? `, says ${quote(one.says)}` : ''}${one.usable ? ', USE IT WITH act' : ''}: ${one.does}`);
+  for (const one of view.things ?? []) {
+    lines.push(`Thing ${quote(one.name)}, ${at(one)}${one.by ? `, by ${one.by}` : ''}${one.look === 'start' ? '' : `, looks ${quote(one.look)}`}${one.says ? `, says ${quote(one.says)}` : ''}${one.misses ? `, ${one.misses.toUpperCase()}` : ''}${one.usable ? ', USE IT WITH act' : ''}: ${one.does}`);
   }
+  lines.push(...list('Things further away', view.thingsFurtherAway?.map((one) => `${quote(one.name)} ${at(one)}`)));
   lines.push(...list('Planets', view.planets?.map((one) => `${one.name} ${at(one)}${one.relicFound ? ' (relic found)' : ''}`)));
   lines.push(...list('Crates', view.crates?.slice(0, 5).map((one) => `${one.holds} ${at(one)}`)));
   if (view.relic) lines.push(`Relic: ${view.relic.name}, ${at(view.relic)}`);

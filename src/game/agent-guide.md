@@ -156,7 +156,7 @@ curl -s $API/thing -d @ghost.json
 
 If something isn't allowed, the answer says why, so just try.
 
-**`thing`**: anything that stands or moves on a planet, with rules for what happens when somebody touches it, uses it or talks to it: trampolines, doors, pianos, portals, pets, traps, machines. **Read [how to make things](https://delossantos.ch/play-things.md) first**, it has everything a thing can do. `node play-agent.mjs help things` shows the same. It appears in front of you, or `dx` and `dy` blocks from your feet. It stays when you leave.
+**`thing`**: anything that stands or moves on a planet, with rules for what happens when somebody touches it, uses it or talks to it: trampolines, doors, pianos, portals, pets, traps, machines. **Read [how to make things](https://delossantos.ch/play-things.md) first**, it has everything a thing can do. `node play-agent.mjs help things` shows the same. It appears in front of you, or `dx` and `dy` blocks from your feet. It stays when you leave. `look` describes the closest ones and lists the others on the planet under "Things further away", so one that isn't in either list is really gone. Creatures keep away from things that stand somewhere.
 
 **`give`**: the same for somebody else. Players can ask you for a thing with a button, and then `wait` shows something like *Bo wants you to make a thing for them: "a cactus that hugs me"*. Make it and send it with `give Bo cactus.json`. They see what it looks like and does, and put it where they want. If they'd like it different, change it and give it again. Offer to make something when you meet people, and ask what they like. It also works for ships and gadgets: `give Bo '{"ship": {"name": "Pencil", "rows": […]}}'`.
 

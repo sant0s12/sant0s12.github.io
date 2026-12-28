@@ -11,7 +11,7 @@
   "scripts": {
     "dev": "astro dev --host",
     "build": "astro build",
-    "test": "node --experimental-strip-types ./tests/tiny.check.ts && node --experimental-strip-types ./tests/game.check.ts && node --experimental-strip-types ./tests/planets.check.ts && node --experimental-strip-types ./tests/referee.check.ts && node --experimental-strip-types ./tests/creations.check.ts && node --experimental-strip-types ./tests/things.check.ts && node --experimental-strip-types ./tests/terminal.check.ts",
+    "test": "node --experimental-strip-types ./tests/tiny.check.ts && node --experimental-strip-types ./tests/game.check.ts && node --experimental-strip-types ./tests/planets.check.ts && node --experimental-strip-types ./tests/referee.check.ts && node --experimental-strip-types ./tests/creations.check.ts && node --experimental-strip-types ./tests/things.check.ts && node --experimental-strip-types ./tests/thing-world.check.ts && node --experimental-strip-types ./tests/terminal.check.ts",
     "preview": "astro preview",
     "astro": "astro",
     "deploy": "pnpm build && wrangler deploy",
