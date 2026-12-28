@@ -8,6 +8,7 @@ import {
   COLORS, COLOR_NAMES, asData, checkFields, checkGadget, checkPicture, checkShip, onlyKnown, words,
   type Field, type Gadget, type ShipDesign,
 } from './creations.ts';
+import { MOST_ORDERS } from './live.ts';
 import { CRAWLER, CUSTOM, FLYER, PLANETS, SLIME, TILE, deltaX, isBlocked, moveBody, stepMob, wrapX, type Mob, type World } from './planets.ts';
 
 export const THING_SIZE = { width: 32, height: 32, least: 1 };
@@ -60,6 +61,25 @@ export type Rule = {
   sparkle?: string;
   signal?: string;
   vanish?: true;
+  /** Tells the program of a living thing. */
+  tell?: true;
+};
+
+/** What a program tells a living thing to do now: the same as a rule, and a few more */
+export type Order = Omit<Rule, 'when' | 'if'> & {
+  /** Glides there, through everything */
+  go?: [number, number];
+  /** Units per second */
+  speed?: number;
+  seconds?: number;
+  /** Is there at once */
+  put?: [number, number];
+  /** A text that stays above it, like a score */
+  board?: string;
+  /** Draws its normal look anew. */
+  drawn?: Look;
+  /** ID of the only player this happens to */
+  to?: string;
 };
 
 export type Thing = {
@@ -129,7 +149,7 @@ const NOTE = /^([A-G][#b]?[1-7]|-)$/;
 
 const RULE_KEYS = [
   'when', 'if', 'say', 'play', 'voice', 'push', 'heal', 'hurt', 'teleport', 'float', 'fast', 'give', 'become', 'move', 'make', 'at', 'shoot', 'explode',
-  'sparkle', 'signal', 'vanish',
+  'sparkle', 'signal', 'vanish', 'tell',
 ];
 
 function checkRule(input: unknown, looks: string[], parts: string[], wild: boolean): Rule {
@@ -182,9 +202,45 @@ function checkRule(input: unknown, looks: string[], parts: string[], wild: boole
   }
   if (has('signal')) rule.signal = word(data, 'signal').toLowerCase();
   if (has('vanish')) rule.vanish = true;
+  if (has('tell')) rule.tell = true;
   if (!Object.keys(rule).some((key) => !['when', 'if', 'voice', 'at'].includes(key))) throw new Error(`The rule for "${when}" does nothing. Add something like "say", "push", "play" or "become".`);
   return rule;
 }
+
+export const BOARD_LENGTH = 80;
+const ORDER_KEYS = ['id', 'go', 'speed', 'seconds', 'put', 'board', 'rows', 'to'];
+
+/** Checks what a living thing should do now. */
+export function checkOrder(input: unknown, thing: Thing, wild = false): Order {
+  const data = asData(input);
+  if (data.when !== undefined || data.if !== undefined) throw new Error('An order happens now, so it has no "when" and no "if". Those are for rules.');
+  const order: Order = {};
+  const has = (key: string) => data[key] !== undefined && data[key] !== null;
+  const spot = (key: string): [number, number] => {
+    const value = data[key];
+    if (!Array.isArray(value) || value.length !== 2 || !value.every(Number.isFinite)) throw new Error(`"${key}" is a place, [x, y].`);
+    return [Math.round(wrapX(value[0]) * 10) / 10, Math.round(Math.max(-60, Math.min(840, value[1])) * 10) / 10];
+  };
+  if (has('go')) order.go = spot('go');
+  if (has('speed')) order.speed = amount(data, 'speed', 1, 300);
+  if (has('seconds')) order.seconds = amount(data, 'seconds', 0.05, 600);
+  if (has('put')) order.put = spot('put');
+  if (has('board')) order.board = words(data.board, BOARD_LENGTH);
+  if (has('rows')) order.drawn = checkLook(data.rows, thing.looks[START].solid);
+  if (has('to')) {
+    if (typeof data.to !== 'string') throw new Error('"to" is a player.');
+    order.to = data.to.slice(0, 64);
+  }
+  const rest = Object.entries(data).filter(([key, value]) => !ORDER_KEYS.includes(key) && value !== undefined && value !== null && value !== false);
+  if (!rest.length) return order;
+  const known = RULE_KEYS.filter((key) => !['when', 'if', 'tell'].includes(key));
+  const odd = rest.find(([key]) => !known.includes(key));
+  if (odd) throw new Error(`I don't know "${words(odd[0], 20)}". An order can have ${[...ORDER_KEYS.slice(1), ...known].join(', ')}.`);
+  const { when: _when, ...rule } = checkRule({ ...Object.fromEntries(rest), when: 'placed' }, Object.keys(thing.looks), Object.keys(thing.parts), wild);
+  return { ...order, ...rule };
+}
+/** Whether it may throw, carry or heal somebody, which isn't possible otherwise */
+export const isFreeing = (does: Omit<Rule, 'when'>) => Boolean(does.teleport || does.heal || does.push || does.fast || does.float || does.move);
 
 /** Rows, or a list of rows for an animation, or {"rows": …, "solid": false} */
 function checkLook(input: unknown, solid: boolean): Look {
@@ -378,6 +434,7 @@ export function describeRule(rule: Rule): string {
   if (rule.signal) does.push(`sends the signal ${quoted(rule.signal)}`);
   if (rule.sparkle) does.push('sparkles');
   if (rule.vanish) does.push('disappears');
+  if (rule.tell) does.push('tells the program that plays it');
   return `${describeWhen(rule.when)}${rule.if ? `, and it looks like ${quoted(rule.if)}` : ''}, it ${list(does)}.`;
 }
 
@@ -476,7 +533,9 @@ export function pushOut(world: World, body: { x: number; y: number; vx: number; 
 // ── What players tell each other ────────────────────────────────────────────
 
 export type ThingMade =
-  | { kind: 'thing'; id: number; planet: number; x: number; y: number; look: string; by: string; old: boolean; thing: Thing }
+  | { kind: 'thing'; id: number; planet: number; x: number; y: number; look: string; by: string; old: boolean; thing: Thing; live?: true; board?: string }
+  /** What a program tells its living things. Checked with the thing, by whoever has it. */
+  | { kind: 'orders'; planet: number; list: ({ id: number } & Data)[] }
   /** Somebody wants an agent to make something, or to change this. */
   | { kind: 'ask'; text: string; thing: Thing | null }
   | { kind: 'gift'; gift: Gift };
@@ -487,13 +546,20 @@ const whole = (value: unknown, max: number): value is number => Number.isInteger
 /** Undefined if this is about something else, null if it's not allowed */
 export function parseThingMade(input: unknown, wild: boolean): ThingMade | null | undefined {
   const data = input as Data | null;
-  if (typeof data !== 'object' || data === null || !['thing', 'ask', 'gift'].includes(data.kind as string)) return undefined;
+  if (typeof data !== 'object' || data === null || !['thing', 'ask', 'gift', 'orders'].includes(data.kind as string)) return undefined;
   try {
     if (data.kind === 'thing') {
       if (!whole(data.id, 1e9) || !whole(data.planet, PLANETS.length) || !Number.isFinite(data.x) || !Number.isFinite(data.y)) return null;
       const thing = checkThing(data.thing, wild);
+      const live = data.live === true;
+      if (live && thing.moves !== 'stays') return null;
       const look = typeof data.look === 'string' && Object.hasOwn(thing.looks, data.look) ? data.look : START;
-      return { kind: 'thing', id: data.id, planet: data.planet, x: wrapX(data.x as number), y: Math.min(840, Math.max(-60, data.y as number)), look, by: words(data.by ?? '', 20), old: data.old === true, thing };
+      return { kind: 'thing', id: data.id, planet: data.planet, x: wrapX(data.x as number), y: Math.min(840, Math.max(-60, data.y as number)), look, by: words(data.by ?? '', 20), old: data.old === true, thing, ...(live ? { live, board: words(data.board ?? '', BOARD_LENGTH) } : {}) };
+    }
+    if (data.kind === 'orders') {
+      const { planet, list } = data;
+      if (!whole(planet, PLANETS.length) || !Array.isArray(list) || !list.length || list.length > MOST_ORDERS) return null;
+      return list.every((one) => typeof one === 'object' && one !== null && whole(one.id, 1e9)) ? { kind: 'orders', planet, list } : null;
     }
     if (data.kind === 'gift') return { kind: 'gift', gift: checkGift(data.gift, wild) };
     const text = words(data.text, ASK_LENGTH);

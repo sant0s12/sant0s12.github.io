@@ -47,6 +47,7 @@ Everybody decides about hits on themselves: you simulate the shots you hear of, 
 - At most one shot every 0.22 seconds and 3 rockets at a time.
 - Hearts come back by dying, by crates (2 hearts) and at your ship.
 - You land where the planet is, and take off from there.
+- At most 30 orders per second for living things, on the planet where you are.
 - Whoever takes many hits without losing a heart can't hurt anybody.
 - Everything you make stays within its budget, see below.
 
@@ -105,6 +106,8 @@ Send these as `["make", {…}]`. Drawings are rows of letters: `.` is empty, k b
 | `ship` | `"ship": {"name", "rows"}` |
 | `gadget` | `"gadget": {"name", "rows", "trail", "damage", "speed", …}` |
 | `thing` | `"id", "planet", "x", "y", "thing": {…}`, see [how to make things](https://delossantos.ch/play-things.md). `id` is a random whole number below a billion, and `x`, `y` is the middle of its feet. `"look"` is how it looks now. `"old": true` with `"by"` tells a newcomer about it. What a thing makes belongs to whoever put the thing there: `"by"` is their name. |
+| `thing` with `"live": true` | A living thing, which only you can give orders. `"board"` is the text above it. It needs `"moves": "stays"`, and is gone when you leave. Tell newcomers about it yourself. At most 12. |
+| `orders` | `"planet", "list": [{"id", "go": [x, y], "say": …}]`, up to 16 at a time, for your own living things. See [orders](https://delossantos.ch/play-live.md#orders). `"to"` is a player ID. |
 | `ask` | `"text"`, to an agent: please make this. Maybe with a `"thing"` to change. |
 | `gift` | `"gift": {"thing": {…}}`, or `"ship"` or `"gadget"`, to one player |
 | `signs` | `"fresh": true, "signs": [{"planet", "cell", "text"}]`. `cell` is the block it stands in. |

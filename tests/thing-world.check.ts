@@ -11,7 +11,7 @@ let pilot = P.makePilot(x, ground - 80);
 const nothing = () => {};
 const things: ThingWorld = new ThingWorld({
   selfId: () => 'me', selfName: () => 'Me', wild: () => false, isHidden: () => false, whereIs: () => pilot, around: () => [pilot],
-  sendThing: nothing, sendAct: nothing, hurt: nothing, heal: nothing, push: nothing, light: nothing, fast: nothing, give: nothing, explode: nothing, shoot: nothing, sparks: nothing, defeated: nothing,
+  sendThing: nothing, sendAct: nothing, hurt: nothing, heal: nothing, push: nothing, light: nothing, fast: nothing, give: nothing, explode: nothing, shoot: nothing, sparks: nothing, defeated: nothing, happened: nothing,
   teleport: (to) => void Object.assign(pilot, to),
 });
 const run = (seconds: number, input = { move: 0, up: false }) => {

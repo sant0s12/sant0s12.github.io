@@ -7,7 +7,8 @@ import {
   putPilot, putPlant, putRelic, putSatchel, putSign, type Lamp,
 } from './ground-art';
 import { LETTERS, SIGN_LENGTH, checkPicture, BUILD_SIZE, supply, type Gadget, type Sign } from './creations';
-import { ThingWorld, signOf } from './thing-world';
+import type { Place } from './live.ts';
+import { ThingWorld, signOf, type Placed } from './thing-world';
 import { START, boxOf, checkThing, lookOf, frameOf, type Thing, type ThingMade } from './things';
 import type { Connection } from './net';
 import {
@@ -60,6 +61,8 @@ type Host = {
   /** Somebody shot a thing to pieces. */
   defeated(name: string, owner: string): void;
   selfName(): string;
+  sendOrders(planet: number, orders: Record<string, unknown>[]): void;
+  happened(one: Placed, on: string, word: string, by: string): void;
   sendThing(made: ThingMade): void;
   give(gadget: Gadget): void;
   signed(signs: Sign[]): void;
@@ -207,6 +210,7 @@ export class Surface {
       shoot: ({ x, y }, angle, owner, id) => this.#fire(x, y, angle, SPIT, owner, id),
       sparks: (x, y, count, colors) => this.#burst(x, y, count, colors),
       defeated: host.defeated,
+      happened: host.happened,
     });
   }
 
@@ -535,6 +539,19 @@ export class Surface {
     return this.things.place(thing, this.planet, at.x, at.y);
   }
 
+  /** For a program: like `putThing`, or anywhere on the planet with `x` and `y` */
+  bringThing(input: unknown, { dx = null, dy = 0, x, y }: Place) {
+    if (this.phase !== 'foot') throw new Error('Living things need a planet, and you on it.');
+    const thing = checkThing(input, this.#host.wild());
+    if (x === undefined && y === undefined) {
+      if (dx !== null && (!Number.isFinite(dx) || !Number.isFinite(dy))) throw new Error('"dx" and "dy" are blocks from your feet.');
+      const at = ThingWorld.spotFor(this.#world, thing, this.pilot, dx, dy);
+      return this.things.bring(thing, this.planet, at.x, at.y);
+    }
+    if (!Number.isFinite(x) || (y !== undefined && !Number.isFinite(y))) throw new Error('"x" and "y" are a place on the planet, like in your view.');
+    return this.things.bring(thing, this.planet, x!, Math.max(-60, Math.min(ROWS * TILE, y ?? this.#world.ground[Math.floor(wrapX(x!) / TILE)] * TILE)));
+  }
+
   /** Shows a thing before it's put somewhere, first next to us. */
   showGhost(thing: Thing, screen: number) {
     const { x, y } = ThingWorld.spotFor(this.#world, thing, this.pilot, null, 0);
@@ -713,6 +730,8 @@ export class Surface {
 
     this.#moveMobs(dt, now);
     this.things.update(world, dt, this.#leads);
+    const orders = this.things.orders(now).filter(({ id }) => this.things.get(id as number)?.planet === this.planet);
+    if (orders.length) this.#host.sendOrders(this.planet, orders);
     this.#moveZaps(dt);
     this.#sendChanges();
     this.#moveDrops(dt);

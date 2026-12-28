@@ -73,7 +73,7 @@ type View = {
   relic?: (Spot & { name: string }) | null;
   lostCrystals?: (Spot & { amount: number }) | null;
   creatures?: (Spot & { kind: string; hearts: number })[];
-  things?: (Spot & { name: string; by: string; look: string; usable: boolean; misses: string; says: string; solid: boolean })[];
+  things?: (Spot & { name: string; by: string; look: string; usable: boolean; misses: string; says: string; solid: boolean; live: boolean; board: string })[];
   presents?: { from: string; name: string; kind: string }[];
   thingsFurtherAway?: (Spot & { name: string; by: string })[];
   signs?: (Spot & { text: string })[];
@@ -157,7 +157,7 @@ export function describe(seen: object): string {
   lines.push(...list('Bullets', view.bullets?.map(flying)), ...list('Shots at you', view.shots?.map(flying)));
   lines.push(...list('Creatures', view.creatures?.map((one) => `${one.kind}, ${count(one.hearts, 'heart')}, ${at(one)}`)));
   for (const one of view.things ?? []) {
-    lines.push(`Thing ${quote(one.name)}, ${at(one)}${one.by ? `, by ${one.by}` : ''}${one.look === 'start' ? '' : `, looks ${quote(one.look)}`}${one.says ? `, says ${quote(one.says)}` : ''}${one.misses ? `, ${one.misses.toUpperCase()}` : ''}${one.solid ? ', solid' : ''}${one.usable ? ', USE IT WITH act' : ''}`);
+    lines.push(`Thing ${quote(one.name)}, ${at(one)}${one.by ? `, by ${one.by}` : ''}${one.look === 'start' ? '' : `, looks ${quote(one.look)}`}${one.live ? ', alive' : ''}${one.board ? `, shows ${quote(one.board)}` : ''}${one.says ? `, says ${quote(one.says)}` : ''}${one.misses ? `, ${one.misses.toUpperCase()}` : ''}${one.solid ? ', solid' : ''}${one.usable ? ', USE IT WITH act' : ''}`);
   }
   lines.push(...list('Things further away', view.thingsFurtherAway?.map((one) => `${quote(one.name)} ${at(one)}`)));
   lines.push(...list('Planets', view.planets?.map((one) => `${one.name} ${at(one)}${one.relicFound ? ' (relic found)' : ''}`)));
@@ -203,6 +203,21 @@ export function parseGiving(args: string[], read: (file: string) => string): Rec
   return { ...parseMaking(args.slice(start), read), to: args.slice(0, start).join(' ') };
 }
 
+/** `Shop keeper say=Hello there! board=Shop`, or `Ball {"go": [640, 288]}`. Values can have spaces. */
+export function parseOrder(args: string[]): { which: string; order: Record<string, unknown> } {
+  const start = args.findIndex((arg, i) => i > 0 && /^(\{|\w+=)/.test(arg.trimStart()));
+  if (start < 0) throw new Error('Say which one, and what it should do, like: do Ball {"go": [640, 288]} or: do Ball say=Hi!');
+  const which = args.slice(0, start).join(' ');
+  const text = args.slice(start).join(' ').trim();
+  if (text.startsWith('{')) return { which, order: JSON.parse(text) };
+  const order: Record<string, unknown> = {};
+  for (const part of text.split(/\s+(?=\w+=)/)) {
+    const [, key, value] = /^(\w+)=(.*)$/s.exec(part)!;
+    // Names and texts stay as they are, also if they are numbers.
+    order[key] = ['say', 'board', 'to', 'become', 'make', 'signal', 'play'].includes(key) ? value : JSON.parse(value);
+  }
+  return { which, order };
+}
 /** `Hug cactus dx=3`: a present, and maybe where it goes */
 export function parseTaking(args: string[]): Record<string, unknown> {
   const spots = args.filter((arg) => /^d[xy]=-?\d+$/.test(arg)).map((arg) => arg.split('='));

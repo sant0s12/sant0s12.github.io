@@ -7,9 +7,10 @@ import { Making, type Scene, type Target } from './making';
 import { Studio } from './studio';
 import { allowSound } from './sound';
 import { GiftCard } from './gift-card';
+import type { Person } from './live';
 import { REMOVED } from './thing-world';
 import { Trip, type Goal } from './trip';
-import { checkGift, describeThing, nameOfGift, parseThingMade, readGift, shortThing, type Gift, type Thing } from './things';
+import { checkGift, describeThing, isFreeing, nameOfGift, parseThingMade, readGift, shortThing, type Gift, type Thing } from './things';
 import { Coach } from './coach';
 import { Referee } from './referee';
 import { degrees, exposeToAgents, type CoopAnswer, type CoopState } from './agent';
@@ -331,6 +332,8 @@ async function start(online: boolean, name = nameInput.value, anythingGoes = fal
         players.delete(id);
         referee.forget(id);
         making.left(id);
+        surface.things.left(id);
+        broughtAt.delete(id);
         updateCoop();
       },
       name(id, name) {
@@ -366,6 +369,7 @@ async function start(online: boolean, name = nameInput.value, anythingGoes = fal
         const player = players.get(id);
         if (!active() || !player) return;
         addLine(text, player);
+        agent.happened({ on: 'say', thing: null, player: personOf(id), word: text });
         notifyHiddenTab();
       },
       launch(id, launch) {
@@ -418,9 +422,22 @@ async function start(online: boolean, name = nameInput.value, anythingGoes = fal
           if (!old && !fair(id, referee.thing(id, made.planet, now))) return;
           // Whoever brought it before can still be here.
           const maker = old ? undefined : things.makerOf(made);
-          const by = old ? made.by : (maker?.by ?? nameOf(id));
-          const placed = things.add({ ...made, by }, by === nameOf(id) ? id : (maker?.owner ?? ''));
+          // Living things only ever belong to whoever tells about them.
+          const by = old && !made.live ? made.by : (maker?.by ?? nameOf(id));
+          const placed = things.add({ ...made, by }, made.live || by === nameOf(id) ? id : (maker?.owner ?? ''));
+          if (placed?.live && !making.isHidden(id) && made.planet === surface.planet) {
+            // A program may bring many at once.
+            if (now - (broughtAt.get(id) ?? -Infinity) > 30_000) addLine(`${by} brought ${made.thing.name} to life`);
+            broughtAt.set(id, now);
+            return;
+          }
           if (placed && !old && !made.thing.life && made.planet === surface.planet && !making.isHidden(id)) addLine(`${by} made ${made.thing.name}`);
+        } else if (made.kind === 'orders') {
+          // The first ones can come before the things they are for.
+          if (!made.list.some((one) => things.get(one.id)) || !fair(id, referee.orders(id, made.planet, made.list.length, now))) return;
+          const { wrong, frees } = things.heardOrders(id, made.planet, made.list, surface.planet);
+          freeFor(frees, made.planet);
+          if (wrong) fair(id, 'gives orders that are not allowed');
         } else if (made.kind === 'ask') {
           if (agent.active) agent.tell({ text: `${nameOf(id)} wants you to make a thing for them: ${JSON.stringify(made.text)}.${made.thing ? ` It should be a new version of ${JSON.stringify(shortThing(made.thing))}` : ''} Answer with: give ${JSON.stringify(nameOf(id))} thing.json` });
         } else if (made.kind === 'gift') {
@@ -445,12 +462,12 @@ async function start(online: boolean, name = nameInput.value, anythingGoes = fal
         const corrects = rule === REMOVED && performance.now() - startedAt < 60_000;
         if (!corrects && !fair(id, referee.act(id, placed.planet, surface.things.freesUp(thing, rule), performance.now()))) return;
         freeIfMoved(thing, rule);
-        surface.things.heard(thing, rule, value, surface.planet);
+        surface.things.heard(thing, rule, value, surface.planet, id);
       },
       introduction: () => [
         ...making.introduction(),
         ...(surface.signs.length ? [{ kind: 'signs' as const, signs: surface.signs, fresh: false }] : []),
-        ...surface.things.export(),
+        ...surface.things.export(true),
       ],
       use(id, place, x, y, aim, target) {
         if (!active() || !players.has(id)) return;
@@ -507,6 +524,7 @@ async function start(online: boolean, name = nameInput.value, anythingGoes = fal
     });
     if (!active()) return opened.leave();
     connection = opened;
+    surface.things.rename(selfId, opened.selfId);
     selfId = opened.selfId;
     for (const made of making.introduction()) opened.sendMade(made);
     for (const flying of [...bullets, ...rockets]) if (flying.owner === 'me') flying.owner = selfId;
@@ -803,6 +821,8 @@ let drawing = -1;
 /** Somebody put one end of a portal, and is walking to where the other goes. */
 let otherEnd = false;
 /** What others made for the agent that plays here */
+/** When each player last brought something to life, to say it only once */
+const broughtAt = new Map<string, number>();
 let presents: { from: string; gift: Gift }[] = [];
 
 /** Draws blocks, or moves the thing that's about to be placed. */
@@ -819,6 +839,27 @@ function freeIfMoved(id: number, rule: number) {
   const { things } = surface;
   const planet = things.get(id)?.planet;
   if (planet !== undefined && things.isForAll(id, rule) && things.freesUp(id, rule)) referee.freeAll(planet, performance.now());
+}
+
+/** The same for orders of a program. An empty name is everybody. */
+function freeFor(ids: string[], planet: number) {
+  const now = performance.now();
+  if (ids.includes('')) referee.freeAll(planet, now);
+  else for (const id of ids) referee.free(id, now);
+}
+
+/** Who did something, for programs */
+const personOf = (id: string) => (id ? (people().find((one) => one.id === id) ?? { id, name: nameOf(id) }) : null);
+/** Everybody on foot on our planet */
+function people(): Person[] {
+  if (!surface.active || surface.phase !== 'foot') return [];
+  const person = (id: string, name: string, isAgent: boolean, { x, y, vx, vy, hp }: { x: number; y: number; vx: number; vy: number; hp: number }) =>
+    ({ id, name, agent: isAgent, me: id === selfId, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, vx: Math.round(vx), vy: Math.round(vy), hearts: hp });
+  const others = [...landedPlayers()].filter(([, { pilot }]) => pilot.planet === surface.planet && !pilot.aboard && pilot.hp > 0);
+  return [
+    ...(surface.pilot.respawn > 0 ? [] : [person(selfId, selfName, agent.active, surface.pilot)]),
+    ...others.map(([id, { pilot }]) => person(id, nameOf(id), players.get(id)!.isAgent, pilot)),
+  ];
 }
 
 /** Lets somebody choose where a thing goes, as often as they like. */
@@ -1204,6 +1245,8 @@ const surface: Surface = new Surface({
   defeated: (name, owner) => making.defeated(name, owner),
   selfName: () => selfName,
   sendThing: (made) => connection?.sendMade(made),
+  sendOrders: (planet, list) => connection?.sendMade({ kind: 'orders', planet, list: list as { id: number }[] }),
+  happened: (one, on, word, by) => agent.happened({ on, thing: { id: one.id, name: one.thing.name }, player: personOf(by), word }),
   give(gadget) {
     if (making.gadget?.name === gadget.name) return;
     making.setGadget(gadget);
@@ -1288,6 +1331,33 @@ const agent = exposeToAgents({
     land: () => !surface.active && act('land'),
     takeOff: () => surface.active && surface.atShip && act('leave'),
   }),
+  life: {
+    live(input, place) {
+      const { id } = surface.bringThing(input, place);
+      return surface.things.living().find((one) => one.id === id)!;
+    },
+    order(id, input) {
+      const one = surface.things.get(id);
+      if (!one || !surface.active || surface.phase !== 'foot' || one.planet !== surface.planet) return false;
+      let { to } = input;
+      if (to !== undefined && to !== null) {
+        const wanted = String(typeof to === 'object' ? (to as { id?: unknown }).id : to);
+        const known = players.has(wanted) || wanted === selfId ? wanted : [[selfId, { name: selfName }] as const, ...players].find(([, { name }]) => name.toLowerCase() === wanted.toLowerCase())?.[0];
+        if (!known) throw new Error(`"to" is a player, and there is no ${JSON.stringify(wanted)}.`);
+        to = known;
+      }
+      const order = surface.things.order(id, { ...input, ...(to ? { to } : {}) });
+      if (order && isFreeing(order)) freeFor([order.to ?? ''], one.planet);
+      return order !== null;
+    },
+    end: (id) => {
+      if (surface.things.living().some((one) => one.id === id)) surface.things.remove(id, true);
+    },
+    things: () => surface.things.living(),
+    people,
+    solid: (x, y) => surface.solid(x, y),
+    say,
+  },
   rocket: launchRocket,
   buy: (item) => surface.active && SHOP.some(({ id }) => id === item) && surface.buy(item as Upgrade),
   say,

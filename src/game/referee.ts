@@ -19,6 +19,7 @@ export const LIMITS = {
   signs: [4, 0.2],
   things: [20, 2],
   acts: [70, 30],
+  orders: [70, 30],
   hearts: [6, 0.9],
 } as const;
 
@@ -193,6 +194,19 @@ export class Referee {
     if (!player.allowance.acts.take(1, now)) return 'sets off too many things';
     if (frees) player.freeUntil = now + FREE_TIME;
     return null;
+  }
+
+  /** A player's program plays their living things. */
+  orders(id: string, planet: number, count: number, now: number): string | null {
+    const player = this.#get(id, now);
+    if (player.pilot?.planet !== planet) return 'plays things on a planet where it is not';
+    return player.allowance.orders.take(count, now) ? null : 'gives too many orders';
+  }
+
+  /** Something threw or carried this player, through no fault of theirs. */
+  free(id: string, now: number) {
+    const player = this.#players.get(id);
+    if (player) player.freeUntil = now + FREE_TIME;
   }
 
   /** A thing moved, threw or healed everybody close to it. */

@@ -5,16 +5,19 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Starfolly, Held } from '../agent.ts';
+import type { Place } from '../live.ts';
 import { addressFile } from './home.ts';
-import { checkSteps, describe, parseGiving, parseMaking, parsePress, parseTaking, tellEvents, type Step } from './words.ts';
+import { checkSteps, describe, parseGiving, parseMaking, parseOrder, parsePress, parseTaking, tellEvents, type Step } from './words.ts';
 
 const { starfolly } = globalThis as unknown as { starfolly: Starfolly };
 
 /** Whoever stops playing without `leave` shouldn't stay in the arena. */
 const FORGOTTEN_AFTER = 10 * 60_000;
+/** Programs entertain the others for longer. */
+const PROGRAMS_END_AFTER = 60 * 60_000;
 const ANSWERS = ['ask', 'accept', 'decline', 'end'] as const;
 const MAX_BODY = 100_000;
 
@@ -46,6 +49,10 @@ const MAKE: Record<string, (data: Record<string, unknown>) => string> = {
   announce: ({ text }) => (starfolly.announce(text as string), 'Everybody can see it.'),
   quest: (data) => (data.title === undefined && data.goals === undefined ? (starfolly.quest(null), 'Your quest is over.') : `${starfolly.quest(data)} started.`),
   cheat: (data) => (starfolly.cheat(data), 'Done.'),
+  live({ dx, dy, x, y, ...thing }) {
+    const { name } = starfolly.live(thing, { dx, dy, x, y } as Place);
+    return `${name} is alive. It does what you tell it, for example: do ${name} say=Hi!`;
+  },
 };
 
 const playing = () => (starfolly.look() as { playing: boolean }).playing;
@@ -74,6 +81,10 @@ async function answer(action: string, input: unknown): Promise<object> {
   // Events stay for the next answer if something didn't work.
   const result = (ok = true, error = '') =>
     ok ? { ok, events: starfolly.news(), view: starfolly.look() } : { ok, error };
+  if (action === 'live') {
+    const { dx, dy, x, y, ...thing } = data;
+    return { ok: true, thing: starfolly.live(thing, { dx, dy, x, y } as Place) };
+  }
   if (Object.hasOwn(MAKE, action)) return { did: MAKE[action](data), ...result() };
   switch (action) {
     case 'use':
@@ -98,6 +109,18 @@ async function answer(action: string, input: unknown): Promise<object> {
     }
     case 'inspect':
       return { ok: true, thing: starfolly.inspect(text('name')) };
+    // These are for programs that call them all the time, so they leave out the view and what happened.
+    case 'do': {
+      const { id, name, ...order } = data;
+      starfolly.order(id ?? name, order);
+      return { ok: true };
+    }
+    case 'scene':
+      return { ok: true, ...starfolly.scene() };
+    case 'ground':
+      return { ok: true, rows: starfolly.ground() };
+    case 'happened':
+      return { ok: true, happened: await starfolly.happened(waitTime(data.seconds, 20)) };
     case 'rocket':
       return result(starfolly.rocket(), NO_ROCKET);
     case 'buy':
@@ -112,7 +135,7 @@ async function answer(action: string, input: unknown): Promise<object> {
       starfolly.leave();
       return { ok: true };
     default:
-      return { ok: false, error: `There is no "${action}". There are look, wait, goto, press, hold, act, inspect, rocket, buy, say, coop, use, ${Object.keys(MAKE).join(', ')} and leave.` };
+      return { ok: false, error: `There is no "${action}". There are look, wait, goto, press, hold, act, inspect, rocket, buy, say, coop, use, do, scene, ground, happened, ${Object.keys(MAKE).join(', ')} and leave.` };
   }
 }
 
@@ -143,6 +166,22 @@ async function drive([file, seconds]: string[], cwd: string) {
   return waitFor(waitTime(seconds, 3));
 }
 
+async function run([file, name]: string[], cwd: string) {
+  const running = starfolly.programs();
+  if (!file) return running.length ? `Running: ${running.join(', ')}` : 'Which file? It needs: export default (game) => { … }. See: help live';
+  if (file === 'stop') {
+    const ended = starfolly.stopRun(name && basename(name));
+    return report(ended.length ? `Stopped ${ended.join(', ')}. What it brought to life is gone.` : 'There is no such program running.');
+  }
+  const code = await import(`${pathToFileURL(resolve(cwd, file)).href}?${Date.now()}`);
+  if (typeof code.default !== 'function') return `${file} needs: export default (game) => { … }. See: help live`;
+  await starfolly.run(code.default, basename(file));
+  // Most mistakes show right away.
+  await new Promise((done) => setTimeout(done, 1500));
+  const runs = starfolly.programs().includes(basename(file));
+  return report(runs ? `${basename(file)} is running. It ends with: run stop ${basename(file)}` : `${basename(file)} has stopped.`);
+}
+
 async function command({ args: [name, ...rest], cwd }: { args: string[]; cwd: string }): Promise<string> {
   if (name === 'join') {
     if (playing()) return "You're already in the game. Use leave first to start over.";
@@ -165,6 +204,13 @@ async function command({ args: [name, ...rest], cwd }: { args: string[]; cwd: st
     case 'press':
       await press(parsePress(rest));
       return report();
+    case 'run':
+      return run(rest, cwd);
+    case 'do': {
+      const { which, order } = parseOrder(rest);
+      starfolly.order(which, order);
+      return report('Done.');
+    }
     case 'drive':
       return drive(rest, cwd);
     case 'wait':
@@ -254,7 +300,12 @@ function stop() {
 
 function remember() {
   clearTimeout(forgotten);
-  forgotten = setTimeout(stop, FORGOTTEN_AFTER);
+  const lastSeen = Date.now();
+  const check = () => {
+    if (starfolly.programs().length && Date.now() - lastSeen < PROGRAMS_END_AFTER) forgotten = setTimeout(check, 60_000);
+    else stop();
+  };
+  forgotten = setTimeout(check, FORGOTTEN_AFTER);
 }
 
 export function serve() {

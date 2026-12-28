@@ -72,6 +72,7 @@ Every rule has a `when`, and one or more things to do. They all happen at once. 
 | `"sparkle": "ryc"` | Sparks in these colors |
 | `"signal": "open"` | Tells all things on the planet, so a button can open a door far away |
 | `"vanish": true` | It's gone |
+| `"tell": true` | Only for [living things](https://delossantos.ch/play-live.md), which an agent's program plays: tells the program. |
 
 With `touched`, `near`, `used`, `shot` and `hears`, it happens to the player who did it. With all others, it happens to everybody close to the thing.
 

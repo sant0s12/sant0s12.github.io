@@ -2,6 +2,8 @@
 import guide from './agent-guide.md?raw';
 import thingsGuide from './things-guide.md?raw';
 
+import liveGuide from './live-guide.md?raw';
+import { startProgram, type Happened, type LiveHost, type Place, type Program } from './live';
 import type { Ended } from './trip';
 
 export type CoopState = 'none' | 'asked' | 'wants' | 'team';
@@ -30,6 +32,7 @@ type Host = {
   act(name: string): boolean;
   /** Starts going somewhere. Throws if there is no such place. */
   travel(to: unknown): { next(now: number): Held | Ended };
+  life: LiveHost;
   rocket(): boolean;
   buy(item: string): boolean;
   say(text: string): boolean;
@@ -57,6 +60,8 @@ type Host = {
 };
 
 const MAX_EVENTS = 100;
+const MAX_HAPPENED = 300;
+const MOST_PROGRAMS = 5;
 const DRIVE_INTERVAL = 50;
 
 const number = (value: unknown, min: number, max: number) =>
@@ -66,6 +71,15 @@ const radians = (value: unknown) =>
 
 /** Degrees from 0 to 359, the way agents see directions */
 export const degrees = (angle: number) => ((Math.round((angle * 180) / Math.PI) % 360) + 360) % 360;
+
+function inWords({ on, thing, player, word }: Happened) {
+  const [who, what] = [player?.name ?? 'Somebody', thing!.name];
+  if (on === 'gone') return player ? `${who} broke or removed ${what}` : `${what} is gone`;
+  if (on === 'hears') return `${who} said ${JSON.stringify(word)} to ${what}`;
+  if (on === 'near') return `${who} came close to ${what}`;
+  if (on === 'signal') return `${what} got the signal ${JSON.stringify(word)}`;
+  return ['touched', 'used', 'shot'].includes(on) ? `${who} ${on} ${what}` : `${what} noticed: ${on}`;
+}
 
 export function exposeToAgents(host: Host) {
   let held: Held = {};
@@ -84,6 +98,19 @@ export function exposeToAgents(host: Host) {
   let acting = false; // what follows from the agent's own command is no news
   let wake: (() => void) | null = null;
   let active = false;
+  const programs = new Map<string, Program>();
+  /** For programs outside of the game */
+  let happened: Happened[] = [];
+  let wakeOutside: (() => void) | null = null;
+  let askedAt = -Infinity;
+  const stopPrograms = (name?: string) => {
+    const wanted = [...programs].filter(([one]) => name === undefined || one === name);
+    for (const [one, program] of wanted) {
+      programs.delete(one);
+      program.stop();
+    }
+    return wanted.map(([one]) => one);
+  };
 
   const sleep = (seconds: number) => new Promise<void>((resolve) => setTimeout(resolve, seconds * 1000));
   const add = (event: Queued) => {
@@ -117,7 +144,7 @@ export function exposeToAgents(host: Host) {
   };
 
   const api = {
-    help: () => `${guide}\n${thingsGuide}`,
+    help: () => `${guide}\n${thingsGuide}\n${liveGuide}`,
     async join(name: string, { practice = false, wild = false } = {}) {
       if (host.playing()) {
         host.leave();
@@ -126,6 +153,7 @@ export function exposeToAgents(host: Host) {
       held = {};
       driver = null;
       events = [];
+      happened = [];
       active = true;
       await host.join(String(name ?? ''), !practice, wild);
       return host.look();
@@ -176,6 +204,47 @@ export function exposeToAgents(host: Host) {
         setTimeout(() => trip === mine && stopTrip("You're still on the way. The same goto goes on."), number(seconds, 1, 110) * 1000);
       });
     },
+    /** Runs a program that plays living things: `(game) => { … }`. See live-guide.md. */
+    async run(code: (game: Program['game']) => unknown, name = 'program') {
+      needGame();
+      if (typeof code !== 'function') throw new Error('A program is a function: (game) => { … }');
+      stopPrograms(name);
+      if (programs.size >= MOST_PROGRAMS) throw new Error(`At most ${MOST_PROGRAMS} programs at once.`);
+      const program = startProgram(host.life, (text, stopped) => {
+        console.error(text);
+        add({ text: `A mistake in ${name}: ${text}${stopped ? ' That was too often, so it was stopped.' : ''}`, loud: true });
+        if (stopped) programs.delete(name);
+      });
+      programs.set(name, program);
+      try {
+        await code(program.game);
+      } catch (error) {
+        if (programs.get(name) === program) stopPrograms(name);
+        throw error;
+      }
+    },
+    /** Ends one, or all of them, and what they brought to life. */
+    stopRun: (name?: string) => stopPrograms(name),
+    programs: () => [...programs.keys()],
+    /** The same for programs that run somewhere else */
+    live: (thing: unknown, place: Place = {}) => making(() => host.life.live(thing, place)),
+    order(which: unknown, order: Record<string, unknown>) {
+      needGame();
+      const one = host.life.things().find(({ id, name }) => id === which || name.toLowerCase() === String(which).toLowerCase());
+      if (!one) throw new Error(`You have no living thing called ${JSON.stringify(which)}.`);
+      if (!host.life.order(one.id, order)) throw new Error('You need to be on foot on its planet.');
+    },
+    scene: () => ({ players: host.life.people(), things: host.life.things() }),
+    /** What is solid on this planet: rows of `#` and `.`, one per block */
+    ground: () => Array.from({ length: 104 }, (_, row) => Array.from({ length: 192 }, (_, column) => (host.life.solid(column * 8 + 1, row * 8 + 1) ? '#' : '.')).join('')),
+    async happened(seconds = 20) {
+      askedAt = performance.now();
+      if (!happened.length) {
+        await Promise.race([sleep(number(seconds, 0, 60)), new Promise<void>((resolve) => (wakeOutside = resolve))]);
+        wakeOutside = null;
+      }
+      return happened.splice(0);
+    },
     act: (name = '') => own(() => host.act(String(name))),
     rocket: () => own(() => host.rocket()),
     buy: (item: string) => own(() => host.buy(String(item))),
@@ -209,6 +278,17 @@ export function exposeToAgents(host: Host) {
 
   return {
     api,
+    /** Something happened to a living thing, or somebody said something. */
+    happened(event: Happened) {
+      if (!active && !programs.size) return;
+      const plays = [...programs.values()].find((program) => event.thing && program.owns(event.thing.id));
+      if (plays) return plays.tell(event);
+      for (const program of programs.values()) if (!event.thing) program.tell(event);
+      happened = [...happened, event].slice(-MAX_HAPPENED);
+      wakeOutside?.();
+      // Whoever plays by hand hears it like everything else.
+      if (event.thing && performance.now() - askedAt > 60_000) this.tell({ text: inWords(event) });
+    },
     /** Whether this game was started by an agent */
     get active() {
       return active;
@@ -227,6 +307,7 @@ export function exposeToAgents(host: Host) {
     },
     stop() {
       stopTrip('You left the game.');
+      stopPrograms();
       active = false;
       held = {};
       driver = null;
