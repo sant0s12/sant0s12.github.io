@@ -8,6 +8,7 @@ import { closeSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { Agent, request as send } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import guide from '../agent-guide.md?raw';
+import thingsGuide from '../things-guide.md?raw';
 import { addressFile, logFile } from './home.ts';
 
 const SERVE = '--serve';
@@ -47,7 +48,7 @@ function startGame() {
 }
 
 async function command(args: string[]) {
-  if (!args.length || /^(--?)?h(elp)?$/.test(args[0])) return guide;
+  if (!args.length || /^(--?)?h(elp)?$/.test(args[0])) return args[1] === 'things' ? thingsGuide : guide;
   const answer = await ask(args);
   if (answer !== null) return answer;
   if (args[0] !== 'join') return "You're not in the game. Use join first.";

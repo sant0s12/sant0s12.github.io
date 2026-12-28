@@ -9,6 +9,7 @@ import {
   type Mob, type RemoteEdit, type RemoteMob, type RemotePilot, type RemoteZap,
 } from './planets';
 import { parseMade, type Made } from './creations';
+import { parseThingMade, shortThing, type ThingMade } from './things';
 import { cleanText, parseCoop, parseCrates, type CoopMessage, parseLaunch, parseRocketEnd, type Launch, parseShot, parseState, rateLimiter, type RemoteState } from './sim';
 
 export const NAME_LENGTH = 20;
@@ -36,10 +37,12 @@ type Handlers = {
   edits(id: string, planet: number, edits: RemoteEdit[]): void;
   /** Everything that changed on planets, for players who just joined. */
   allEdits(): { planet: number; edits: RemoteEdit[] }[];
-  /** Something they made up: a ship, a creature, a quest */
-  made(id: string, made: Made): void;
+  /** Something they made up: a ship, a thing, a quest */
+  made(id: string, made: Made | ThingMade): void;
+  /** They set off rule number `rule` of a thing, or hit it, see thing-world.ts. */
+  act(id: string, thing: number, rule: number, value: number): void;
   /** What we made, for players who just joined */
-  introduction(): Made[];
+  introduction(): (Made | ThingMade)[];
   /** Somebody uses their gadget. `place` is a planet or -1 for space. */
   use(id: string, place: number, x: number, y: number, aim: number, target: string): void;
   mobs(id: string, planet: number, mobs: RemoteMob[]): void;
@@ -55,7 +58,11 @@ type Handlers = {
   error(error: RoomError): void;
 };
 
+type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 const ignore = () => {};
+/** Things without what every thing has, which is a lot shorter */
+const brief = (made: Made | ThingMade) =>
+  ((made.kind === 'thing' || made.kind === 'ask') && made.thing ? { ...made, thing: shortThing(made.thing) } : made.kind === 'gift' && 'thing' in made.gift ? { ...made, gift: { thing: shortThing(made.gift.thing) } } : made) as Json;
 
 /** For testing: /play?relay never connects directly. */
 export const relayOnly = new URLSearchParams(location.search).has('relay');
@@ -109,7 +116,6 @@ export async function connect(name: string, isAgent: boolean, wild: boolean, on:
 
   const isRelayed = (peerId: string) =>
     (room.getPeers()[peerId]?.connection as { relayed?: boolean } | null)?.relayed === true;
-  type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
   type Hear = (data: unknown, peerId: string) => void;
   const heard = new Map<string, Hear>();
   let door: OpenDoor | undefined;
@@ -141,7 +147,7 @@ export async function connect(name: string, isAgent: boolean, wild: boolean, on:
     };
   };
 
-  type Limits = Record<'chat' | 'shot' | 'rocket' | 'crates' | 'zap' | 'edit' | 'make' | 'use' | 'mobs' | 'coop', (n: number) => boolean>;
+  type Limits = Record<'chat' | 'shot' | 'rocket' | 'crates' | 'zap' | 'edit' | 'make' | 'use' | 'act' | 'mobs' | 'coop', (n: number) => boolean>;
   const limits = new Map<string, Limits>();
   const allow = (id: string, kind: keyof Limits) => {
     let limit = limits.get(id);
@@ -153,8 +159,9 @@ export async function connect(name: string, isAgent: boolean, wild: boolean, on:
         crates: rateLimiter(10, 5000),
         zap: rateLimiter(45, 1000),
         edit: rateLimiter(400, 5000),
-        make: rateLimiter(25, 5000),
+        make: rateLimiter(60, 5000),
         use: rateLimiter(20, 2000),
+        act: rateLimiter(80, 2000),
         mobs: rateLimiter(30, 1000),
         coop: rateLimiter(6, 10_000),
       };
@@ -207,7 +214,8 @@ export async function connect(name: string, isAgent: boolean, wild: boolean, on:
   });
   const making = channel('make', (data, peerId) => {
     if (!allow(peerId, 'make')) return;
-    const made = parseMade(data, wild, PLANETS.length, COLUMNS * (ROWS - 1));
+    const thing = parseThingMade(data, wild);
+    const made = thing === undefined ? parseMade(data, wild, PLANETS.length, COLUMNS * (ROWS - 1)) : thing;
     if (made) on.made(peerId, made);
     else fouls.send('makes something that is not allowed', peerId);
   });
@@ -215,6 +223,10 @@ export async function connect(name: string, isAgent: boolean, wild: boolean, on:
     if (!Array.isArray(data) || data.length !== 5 || typeof data[4] !== 'string' || !data.slice(0, 4).every(Number.isFinite)) return;
     const [place, x, y, aim, target] = data;
     if (Number.isInteger(place) && place >= -1 && place < PLANETS.length && allow(peerId, 'use')) on.use(peerId, place, x, y, aim, target.slice(0, 64));
+  });
+  const acts = channel('act', (data, peerId) => {
+    if (!Array.isArray(data) || data.length !== 3 || !data.every(Number.isInteger) || !allow(peerId, 'act')) return;
+    on.act(peerId, data[0], data[1], data[2]);
   });
   const mobs = channel('mobs', (data, peerId) => {
     const update = parseMobs(data);
@@ -243,7 +255,8 @@ export async function connect(name: string, isAgent: boolean, wild: boolean, on:
     // Bit by bit, because relays don't take everything at once
     const parts = on.allEdits().flatMap(({ planet, edits }) => Array.from({ length: Math.ceil(edits.length / MAX_EDITS) }, (_, i) => () => sendEdits(planet, edits.slice(i * MAX_EDITS, (i + 1) * MAX_EDITS), peerId)));
     parts.forEach((send, i) => setTimeout(() => !left && send(), i * 120));
-    for (const made of on.introduction()) making.send(made, peerId);
+    // The first ones at once: names, ships and gadgets
+    on.introduction().forEach((made, i) => setTimeout(() => !left && making.send(brief(made), peerId), Math.max(0, i - 4) * 350));
   };
   room.onPeerJoin(({ peerId, userId }) => {
     // Trystero has already checked that the peer owns the key behind userId.
@@ -293,7 +306,8 @@ export async function connect(name: string, isAgent: boolean, wild: boolean, on:
     sendZap: ({ planet, x, y, angle, kind, mob }: RemoteZap) =>
       zaps.send([planet, Math.round(x), Math.round(y), Math.round(angle * 1000) / 1000, kind, ...(mob === undefined ? [] : [mob])]),
     sendEdits: (planet: number, list: RemoteEdit[]) => sendEdits(planet, list),
-    sendMade: (made: Made) => making.send(made),
+    sendMade: (made: Made | ThingMade, target?: string) => making.send(brief(made), target),
+    sendAct: (thing: number, rule: number, value: number, target?: string) => acts.send([thing, rule, value], target),
     sendUse: (use: number[], target: string) => uses.send([...use, target]),
     sendMobs: (planet: number, list: Mob[]) => sendCreatures(packMobs(planet, list)),
     sendMobEnd: (planet: number, id: number, type: number, x: number, y: number) =>

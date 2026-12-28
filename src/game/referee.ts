@@ -17,7 +17,8 @@ export const LIMITS = {
   digging: [140, 45],
   building: [340, 12],
   signs: [4, 0.2],
-  creatures: [3, 0.12],
+  things: [20, 2],
+  acts: [70, 30],
   hearts: [6, 0.9],
 } as const;
 
@@ -30,7 +31,9 @@ const REACH = { ship: 260, pilot: 110, digging: 420 };
 /** Hits in a row without a scratch, after which somebody seems invincible */
 const TOO_MANY_HITS = 24;
 /** Newcomers may tell what was dug and built before. */
-const HISTORY_TIME = 20_000;
+const HISTORY_TIME = 60_000;
+/** After a portal or trampoline, how long nobody wonders about moves and hearts */
+const FREE_TIME = 2500;
 
 type Kind = keyof typeof LIMITS;
 type Player = {
@@ -41,6 +44,7 @@ type Player = {
   unanswered: number;
   spare: number;
   movedAt: number;
+  freeUntil: number;
 };
 
 const near = (planet: number, { x, y }: { x: number; y: number }, reach: number) =>
@@ -55,7 +59,7 @@ export class Referee {
     let player = this.#players.get(id);
     if (!player) {
       const allowance = Object.fromEntries(Object.entries(LIMITS).map(([kind, [size, perSecond]]) => [kind, supply(size, perSecond)]));
-      player = { since: now, allowance: allowance as Player['allowance'], ship: null, pilot: null, unanswered: 0, spare: 0, movedAt: now };
+      player = { since: now, allowance: allowance as Player['allowance'], ship: null, pilot: null, unanswered: 0, spare: 0, movedAt: now, freeUntil: 0 };
       this.#players.set(id, player);
     }
     return player;
@@ -67,6 +71,11 @@ export class Referee {
 
   /** The longer nobody heard from a player, the further they may have come. */
   #moves(player: Player, distance: number, [most, perSecond]: number[], now: number) {
+    if (now < player.freeUntil) {
+      player.spare = most;
+      player.movedAt = now;
+      return true;
+    }
     const time = (now - player.movedAt) / 1000;
     // Late messages come in bursts, so what's saved up only goes away slowly.
     const saved = Math.min(player.spare, most + Math.max(0, player.spare - most) * Math.max(0, 1 - time * 2));
@@ -85,7 +94,7 @@ export class Referee {
       return null;
     }
     // After dying, everyone starts with all hearts.
-    return before === 0 || player.allowance.hearts.take(hp - before, now) ? null : 'heals too fast';
+    return before === 0 || now < player.freeUntil || player.allowance.hearts.take(hp - before, now) ? null : 'heals too fast';
   }
 
   /** Every check returns what is wrong, or null if it's fine. */
@@ -170,9 +179,20 @@ export class Referee {
     return this.#near(player, spotOf(planet, cell), REACH.pilot, 'puts up signs') ?? (player.allowance.signs.take(1, now) ? null : 'puts up too many signs');
   }
 
-  creature(id: string, at: { planet: number; x: number; y: number }, now: number): string | null {
+  /** Puts a thing on a planet. Things make others too, wherever they are. */
+  thing(id: string, planet: number, now: number): string | null {
     const player = this.#get(id, now);
-    return this.#near(player, at, REACH.pilot * 2, 'summons') ?? (player.allowance.creatures.take(1, now) ? null : 'summons too many creatures');
+    if (player.pilot?.planet !== planet) return 'puts things on a planet where it is not';
+    return player.allowance.things.take(1, now) ? null : 'makes too many things';
+  }
+
+  /** Sets off a thing. `frees`: it may throw, carry or heal them. */
+  act(id: string, planet: number, frees: boolean, now: number): string | null {
+    const player = this.#get(id, now);
+    if (player.pilot?.planet !== planet) return 'sets off things on a planet where it is not';
+    if (!player.allowance.acts.take(1, now)) return 'sets off too many things';
+    if (frees) player.freeUntil = now + FREE_TIME;
+    return null;
   }
 
   /** Somebody uses a gadget. `place` is a planet, or -1 for space. */

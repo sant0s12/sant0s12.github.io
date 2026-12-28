@@ -1,10 +1,14 @@
 import { diagnostics } from './relays';
 import { alertOwner, connect, relayStates, getHostKey, setHostKey, type Connection } from './net';
 import { checkNetwork } from './punch';
-import { AIR, COLUMNS, GUARDIAN, MOBS, PLANETS, TILE, blockAt, deltaX, isBuilt, statsOf, wrapX, type RemoteEdit, type RemotePilot } from './planets';
+import { AIR, COLUMNS, GUARDIAN, MOBS, PLANETS, TILE, blockAt, deltaX, isBuilt, wrapX, type RemoteEdit, type RemotePilot } from './planets';
 import { BANNER_LENGTH, COLORS, LETTERS, type Sign } from './creations';
 import { Making, type Scene, type Target } from './making';
 import { Studio } from './studio';
+import { allowSound } from './sound';
+import { GiftCard } from './gift-card';
+import { REMOVED } from './thing-world';
+import { checkGift, nameOfGift, parseThingMade, readGift, shortThing, type Thing } from './things';
 import { Coach } from './coach';
 import { Referee } from './referee';
 import { degrees, exposeToAgents, type CoopAnswer, type CoopState } from './agent';
@@ -106,6 +110,7 @@ let ship = spawnShip();
 let practising = false;
 /** The arena where anything goes */
 let wild = false;
+let startedAt = 0;
 let pace = 1;
 let bot: Ship | null = null;
 let botKills = 0;
@@ -266,6 +271,7 @@ async function start(online: boolean, name = nameInput.value, anythingGoes = fal
   selfName = cleanText(name, 20) || `Pilot ${Math.floor(Math.random() * 900 + 100)}`;
   if (!agent.active) localStorage.setItem('play-name', cleanText(name, 20));
   selfId = 'me';
+  startedAt = performance.now();
   ship = spawnShip();
   surface.reset();
   practising = !online;
@@ -390,7 +396,7 @@ async function start(online: boolean, name = nameInput.value, anythingGoes = fal
         player.seen = performance.now();
       },
       zap(id, zap) {
-        if (!active() || !players.has(id) || !fair(id, referee.zap(id, zap, surface.isLeader(id), performance.now()))) return;
+        if (!active() || !players.has(id) || !fair(id, referee.zap(id, zap, surface.isLeader(id) || surface.things.get(zap.mob ?? -1) !== undefined, performance.now()))) return;
         surface.zap(id, zap);
       },
       edits(id, planet, edits) {
@@ -403,10 +409,22 @@ async function start(online: boolean, name = nameInput.value, anythingGoes = fal
       made(id, made) {
         const now = performance.now();
         if (!active() || !players.has(id)) return;
-        if (made.kind === 'summon') {
-          if (!referee.history(id, now) && !fair(id, referee.creature(id, made, now))) return;
-          surface.addCreature(made.id, made.planet, wrapX(made.x), made.y, made.creature, id);
-          if (made.planet === surface.planet && !making.isHidden(id)) addLine(`${nameOf(id)} summoned ${made.creature.name}`);
+        const { things } = surface;
+        if (made.kind === 'thing') {
+          const old = made.old && referee.history(id, now);
+          if (things.isGone(made.id)) return things.remind(made.id, id);
+          if (!old && !fair(id, referee.thing(id, made.planet, now))) return;
+          // Whoever brought it before can still be here.
+          const by = old ? made.by : nameOf(id);
+          const placed = things.add({ ...made, by }, by === nameOf(id) ? id : '');
+          if (placed && !old && !made.thing.life && made.planet === surface.planet && !making.isHidden(id)) addLine(`${by} made ${made.thing.name}`);
+        } else if (made.kind === 'ask') {
+          if (agent.active) agent.tell({ text: `${nameOf(id)} wants you to make a thing for them: ${JSON.stringify(made.text)}.${made.thing ? ` It should be a new version of ${JSON.stringify(shortThing(made.thing))}` : ''} Answer with: give ${JSON.stringify(nameOf(id))} thing.json` });
+        } else if (made.kind === 'gift') {
+          if (making.isHidden(id)) return;
+          addLine(`${nameOf(id)} has ${nameOfGift(made.gift)} for you`);
+          notifyHiddenTab();
+          if (!agent.active) giftCard.offer(made.gift, nameOf(id));
         } else if (made.kind === 'signs') {
           const signs = made.signs.map((sign) => ({ ...sign, by: made.fresh ? id : '' }));
           if (!made.fresh) {
@@ -414,10 +432,18 @@ async function start(online: boolean, name = nameInput.value, anythingGoes = fal
           } else if (signs.length === 1 && fair(id, referee.sign(id, signs[0].planet, signs[0].cell, now))) surface.addSigns(signs);
         } else if (!making.heard(id, made)) fair(id, 'announces too much');
       },
+      act(id, thing, rule, value) {
+        const placed = surface.things.get(thing);
+        if (!active() || !players.has(id) || !placed) return;
+        // Right after joining, the others correct what we remember, wherever they are.
+        const corrects = rule === REMOVED && performance.now() - startedAt < 60_000;
+        if (!corrects && !fair(id, referee.act(id, placed.planet, surface.things.freesUp(thing, rule), performance.now()))) return;
+        surface.things.heard(thing, rule, value, surface.planet);
+      },
       introduction: () => [
         ...making.introduction(),
-        ...surface.creatures().map((one) => ({ kind: 'summon' as const, planet: surface.planet, ...one })),
         ...(surface.signs.length ? [{ kind: 'signs' as const, signs: surface.signs, fresh: false }] : []),
+        ...surface.things.export(),
       ],
       use(id, place, x, y, aim, target) {
         if (!active() || !players.has(id)) return;
@@ -508,7 +534,7 @@ function rememberWorlds() {
     edits.filter(({ block, changes }) => block !== AIR || changes > 1).map(({ index, block, changes }) => [planet, index, block, changes]),
   );
   try {
-    localStorage.setItem(WORLDS_KEY, JSON.stringify({ edits: edits.slice(-MOST_REMEMBERED), signs: surface.signs }));
+    localStorage.setItem(WORLDS_KEY, JSON.stringify({ edits: edits.slice(-MOST_REMEMBERED), signs: surface.signs, things: surface.things.export().map((made) => (made.kind === 'thing' ? { ...made, thing: shortThing(made.thing) } : made)), gone: surface.things.gone }));
   } catch {
     // No room, or not allowed
   }
@@ -516,12 +542,17 @@ function rememberWorlds() {
 
 function recallWorlds() {
   try {
-    const { edits, signs } = JSON.parse(localStorage.getItem(WORLDS_KEY) ?? '{}') as { edits?: number[][]; signs?: Sign[] };
+    const { edits, signs, things, gone } = JSON.parse(localStorage.getItem(WORLDS_KEY) ?? '{}') as { edits?: number[][]; signs?: Sign[]; things?: unknown[]; gone?: number[] };
     PLANETS.forEach((_, planet) => {
       const here = (edits ?? []).filter((one) => one[0] === planet).map(([, index, block, changes]): RemoteEdit => ({ index, block, changes }));
       if (here.length) surface.edited(planet, here, '');
     });
     surface.addSigns((signs ?? []).map((sign) => ({ ...sign, by: '' })));
+    surface.things.forget(gone ?? []);
+    for (const one of things ?? []) {
+      const made = parseThingMade(one, false);
+      if (made?.kind === 'thing') surface.things.add(made, '');
+    }
   } catch {
     localStorage.removeItem(WORLDS_KEY);
   }
@@ -532,6 +563,7 @@ function leave() {
   rememberWorlds();
   stopBuilding();
   studio.close();
+  giftCard.clear();
   createButton.hidden = gadgetButton.hidden = true;
   agent.stop();
   session += 1;
@@ -626,7 +658,7 @@ addEventListener('keydown', (event) => {
     if (event.key === 'Escape') stage.focus({ preventScroll: true });
     return;
   }
-  if (event.target instanceof Element && event.target.closest('a, button, input, select')) return;
+  if (event.target instanceof Element && event.target.closest('a, button, input, select, textarea, summary')) return;
   if (event.key === 'Enter' && !chatInput.disabled) {
     event.preventDefault();
     chatInput.focus();
@@ -658,7 +690,7 @@ addEventListener('keyup', (event) => keys.delete(event.code));
 addEventListener('blur', releaseControls);
 chatInput.addEventListener('focus', releaseControls);
 
-const onControl = (event: Event) => event.target instanceof Element && event.target.closest('button, form, #shop, #coop, #coop-request, #studio, #builder') !== null;
+const onControl = (event: Event) => event.target instanceof Element && event.target.closest('button, form, #shop, #coop, #coop-request, #studio, #builder, #gift') !== null;
 const moveMouse = (event: PointerEvent) => {
   const box = stage.getBoundingClientRect();
   mouse.x = event.clientX - box.left;
@@ -667,11 +699,11 @@ const moveMouse = (event: PointerEvent) => {
 };
 stage.addEventListener('pointerdown', (event) => {
   if (!playing || onControl(event)) return;
-  if (building) {
+  if (building || surface.ghost) {
     event.preventDefault();
     stage.setPointerCapture(event.pointerId);
     drawing = event.pointerId;
-    return buildAt(event);
+    return drawAt(event);
   }
   if (event.pointerType === 'mouse') {
     if (!surface.active || event.button !== 0) return;
@@ -690,7 +722,7 @@ stage.addEventListener('pointerdown', (event) => {
   stick.startY = stick.y = event.clientY - box.top;
 });
 stage.addEventListener('pointermove', (event) => {
-  if (building) return event.pointerId === drawing ? buildAt(event) : undefined;
+  if (building || surface.ghost) return event.pointerId === drawing ? drawAt(event) : undefined;
   if (event.pointerType === 'mouse') moveMouse(event);
   if (event.pointerId !== stick.pointer) return;
   const box = stage.getBoundingClientRect();
@@ -762,15 +794,55 @@ stage.addEventListener('contextmenu', (event) => playing && event.preventDefault
 let building = '';
 let drawing = -1;
 
-function buildAt(event: PointerEvent) {
+/** Draws blocks, or moves the thing that's about to be placed. */
+function drawAt(event: PointerEvent) {
   const box = stage.getBoundingClientRect();
   const size = ratio / pixel;
-  surface.buildAt((event.clientX - box.left) * size, (event.clientY - box.top) * size, building);
+  const [x, y] = [(event.clientX - box.left) * size, (event.clientY - box.top) * size];
+  if (surface.ghost) Object.assign(surface.ghost, { x, y });
+  else surface.buildAt(x, y, building);
+}
+
+/** Lets somebody choose where a thing goes, as often as they like. */
+function startPlacing(thing: Thing) {
+  if (!(surface.active && surface.phase === 'foot')) {
+    addLine(`Land on a planet to put ${thing.name} there.`);
+    return;
+  }
+  stopBuilding();
+  studio.close();
+  surface.showGhost(thing, art.width);
+  builder.hidden = false;
+  const row = document.createElement('div');
+  row.className = 'row';
+  const text = document.createElement('span');
+  text.textContent = 'Drag it to its place';
+  const button = (label: string, run: () => void, primary = false) => {
+    const made = document.createElement('button');
+    made.type = 'button';
+    made.textContent = label;
+    if (primary) made.className = 'primary';
+    made.addEventListener('click', run);
+    return made;
+  };
+  const done = button('Cancel', stopBuilding);
+  const put = button('Put it here', () => {
+    try {
+      if (!surface.putGhost()) return;
+      text.textContent = 'There it is. Another one?';
+      done.textContent = 'Done';
+    } catch (error) {
+      text.textContent = error instanceof Error ? error.message : String(error);
+    }
+  }, true);
+  row.append(text, done, put);
+  builder.replaceChildren(row);
 }
 
 function stopBuilding() {
   building = '';
   drawing = -1;
+  surface.ghost = null;
   builder.hidden = true;
 }
 
@@ -945,6 +1017,7 @@ function scene(): Scene {
       if (other.planet === surface.planet && !other.aboard && other.hp > 0) list.push({ id, kind: 'player', ally, x: other.x, y: other.y - 7, halfWidth: 3.5, halfHeight: 7 });
     }
     for (const mob of mobs) list.push({ id: `mob:${mob.id}`, kind: 'mob', ally: false, x: mob.x, y: mob.y - mob.height / 2, halfWidth: mob.width / 2, halfHeight: mob.height / 2 });
+    for (const one of surface.things.targets(surface.planet)) list.push({ id: `thing:${one.id}`, kind: 'thing', ally: false, x: one.x, y: one.y - one.height / 2, halfWidth: one.width / 2, halfHeight: one.height / 2 });
     return list;
   };
   if (surface.active) {
@@ -984,6 +1057,7 @@ const making: Making = new Making({
     ship.vy += push.y * 1.5;
   },
   damage(target, hearts, push) {
+    if (target.kind === 'thing') return surface.hitThing(Number(target.id.slice(6)), hearts);
     if (target.kind === 'mob') return surface.hitMob(Number(target.id.slice(4)), hearts, push);
     if (!bot) return;
     if (hearts > 0) damageBot(hearts, bot);
@@ -1002,10 +1076,51 @@ const studio = new Studio($('studio'), {
   wild: () => wild,
   ship: (design) => void making.setShip(design),
   gadget: (design) => void making.setGadget(design),
-  summon: (creature) => void surface.summon(creature),
+  place: startPlacing,
+  thingsHere: () => surface.things.on(surface.planet).map(({ id, thing, by }) => ({ id, thing, by })),
+  removeThing: (id) => surface.things.remove(id),
+  agents: () => [...players].filter(([, { isAgent }]) => isAgent).map(([id, { name }]) => ({ id, name })),
+  ask(id, text, thing) {
+    connection?.sendMade({ kind: 'ask', text, thing }, id);
+    addLine(`You asked ${nameOf(id)} for: ${text}`);
+  },
   build: startBuilding,
   cheat: (what) => void cheat(what),
 });
+
+/** What agents and links bring, to look at before it's used */
+const giftCard: GiftCard = new GiftCard($('gift'), {
+  canPut: () => playing && surface.active && surface.phase === 'foot',
+  keep: (gift) => studio.keep(gift),
+  use(gift) {
+    if ('thing' in gift) startPlacing(gift.thing);
+    else if ('ship' in gift) making.setShip(gift.ship);
+    else making.setGadget(gift.gadget);
+  },
+  change(gift) {
+    stopBuilding();
+    coopPanel.hidden = shopPanel.hidden = true;
+    studio.change(gift);
+  },
+});
+
+/** Something in the link of this page */
+function openLink() {
+  if (!location.hash.startsWith('#thing=')) return;
+  const note = $('link-note');
+  note.hidden = false;
+  try {
+    const gift = readGift(location.href);
+    studio.keep(gift);
+    giftCard.offer(gift, '');
+    note.textContent = `${nameOfGift(gift)} is in your collection. ${'thing' in gift ? 'Land on a planet to put it there.' : 'Join to use it.'}`;
+  } catch (error) {
+    note.textContent = error instanceof Error ? error.message : String(error);
+  }
+  // Or reloading would bring it again
+  history.replaceState(null, '', location.pathname + location.search);
+}
+addEventListener('hashchange', openLink);
 
 /** Only in the arena where anything goes */
 function cheat(input: unknown) {
@@ -1019,7 +1134,7 @@ function cheat(input: unknown) {
   if (Number(crystals) > 0) surface.crystals = Math.min(9999, Math.round(Number(crystals)));
   if (Number(speed) > 0) pace = surface.pace = Math.min(5, Number(speed));
   if (warp === undefined) return;
-  const to = Array.isArray(warp) ? { x: Number(warp[0]), y: Number(warp[1]) } : scene().targets().find(({ id, kind }) => kind !== 'self' && kind !== 'mob' && (warp === 'anyone' || nameOf(id).toLowerCase() === String(warp).toLowerCase()));
+  const to = Array.isArray(warp) ? { x: Number(warp[0]), y: Number(warp[1]) } : scene().targets().find(({ id, kind }) => kind !== 'self' && kind !== 'mob' && kind !== 'thing' && (warp === 'anyone' || nameOf(id).toLowerCase() === String(warp).toLowerCase()));
   if (!to || !Number.isFinite(to.x) || !Number.isFinite(to.y)) throw new Error('"warp" is [x, y], or the name of somebody in the same place.');
   if (surface.active) Object.assign(pilot, { x: wrapX(to.x), y: Math.min(COLUMNS * TILE, to.y), vx: 0, vy: 0 });
   else Object.assign(ship, { x: wrap(to.x - 60), y: wrap(to.y) });
@@ -1055,11 +1170,16 @@ const surface: Surface = new Surface({
     connection?.sendDeath(by);
     addLine(`${capitalize(describeKiller(by))} killed you`);
   },
-  present: (id) => id === selfId || players.has(id),
   isHidden: (id) => making.isHidden(id),
   shipRows: (id) => making.shipOf(id)?.rows ?? null,
-  creatureDied: (name, owner) => making.creatureDied(name, owner),
-  summoned: (id, x, y, creature) => connection?.sendMade({ kind: 'summon', id, planet: surface.planet, x, y, creature }),
+  defeated: (name, owner) => making.defeated(name, owner),
+  selfName: () => selfName,
+  sendThing: (made) => connection?.sendMade(made),
+  give(gadget) {
+    if (making.gadget?.name === gadget.name) return;
+    making.setGadget(gadget);
+    addLine(`You got ${gadget.name}`);
+  },
   signed: (signs) => connection?.sendMade({ kind: 'signs', signs, fresh: true }),
   wild: () => wild,
   drawing: () => studio.open,
@@ -1082,6 +1202,7 @@ const surface: Surface = new Surface({
 function act() {
   if (!playing) return false;
   if (surface.active) {
+    if (surface.useThing()) return true;
     const ready = surface.atShip;
     surface.leave();
     return ready;
@@ -1129,7 +1250,23 @@ const agent = exposeToAgents({
   make: {
     ship: (design) => making.setShip(design)?.name,
     gadget: (design) => making.setGadget(design)?.name,
-    summon: (creature) => surface.summon(creature).name,
+    thing(input, dx, dy) {
+      const { id, thing, x, y } = surface.putThing(input, dx, dy);
+      return { id, name: thing.name, x: Math.round(x), y: Math.round(y) };
+    },
+    give(name, input) {
+      const gift = checkGift(input, wild);
+      const wanted = name.trim().toLowerCase();
+      const [id] = [...players].find(([, player]) => player.name.toLowerCase() === wanted) ?? [];
+      if (!id) throw new Error(`There is no player called ${JSON.stringify(name)} here.`);
+      connection?.sendMade({ kind: 'gift', gift }, id);
+      return nameOfGift(gift);
+    },
+    remove(name) {
+      const found = surface.active && surface.things.find(name, surface.planet, surface.pilot);
+      if (!found) throw new Error(`There is no ${JSON.stringify(name)} on this planet.`);
+      surface.things.remove(found.id);
+    },
     build: (rows, dx, dy) => surface.buildDrawing(rows, dx, dy),
     sign: (text) => surface.sign(text),
     announce,
@@ -1157,7 +1294,7 @@ const howTo = (tap: string, key: string) => (matchMedia('(pointer: coarse)').mat
 
 /** Agents read a guide instead, and only hear what isn't in there. */
 function tip(id: string, text: string, at: Point | null = null, forAgents = false) {
-  if (!agent.active && !building && !studio.open) coach.offer(id, text, at);
+  if (!agent.active && builder.hidden && !studio.open && giftCard.empty) coach.offer(id, text, at);
   else if (forAgents && !hintsShown.has(id)) {
     hintsShown.add(id);
     addLine(text);
@@ -1213,16 +1350,18 @@ function updateButtons() {
     if (text && button.textContent !== text) button.textContent = text;
   };
   const below = surface.active ? -1 : planetBelow();
-  set(actionButton, surface.atShip ? 'Take off' : below >= 0 ? `Land on ${PLANETS[below].name}` : '');
+  const { usable } = surface;
+  giftCard.update();
+  set(actionButton, usable ? `Use ${usable.thing.name}` : surface.atShip ? 'Take off' : below >= 0 ? `Land on ${PLANETS[below].name}` : '');
   set(shopButton, surface.atShip ? 'Workshop' : '');
   if (!surface.atShip) shopPanel.hidden = true;
   updateShop();
   const weapon = surface.active ? 'Bomb' : 'Rocket';
-  if (building && !(surface.active && surface.phase === 'foot' && surface.pilot.respawn <= 0)) stopBuilding();
+  if ((building || surface.ghost) && !(surface.active && surface.phase === 'foot' && surface.pilot.respawn <= 0)) stopBuilding();
   if (building) $('blocks-left').textContent = `${surface.blocks} blocks. Draw above.`;
   gadgetButton.style.setProperty('--ready', `${Math.round((1 - making.reloading) * 100)}%`);
-  set(gadgetButton, making.gadget && !building ? making.gadget.name : '');
-  set(rocketButton, carried === 0 || building ? '' : carried > 1 ? `${weapon} ×${carried}` : weapon);
+  set(gadgetButton, making.gadget && builder.hidden ? making.gadget.name : '');
+  set(rocketButton, carried === 0 || !builder.hidden ? '' : carried > 1 ? `${weapon} ×${carried}` : weapon);
 }
 
 function updateCrates(dt: number) {
@@ -1800,8 +1939,12 @@ function announce(text: string) {
 }
 
 function say(raw: string): boolean {
-  const [, order, rest] = /^\/(sign|announce)\s+(.*)$/s.exec(raw) ?? [];
+  const [, order, rest] = /^\/(sign|announce)(?:\s+(.*))?$/s.exec(raw.trim()) ?? [];
   if (order) {
+    if (!rest) {
+      addLine(`Write it like this: /${order} Hello!`);
+      return false;
+    }
     try {
       if (order === 'sign') surface.sign(rest);
       else announce(rest);
@@ -1814,6 +1957,7 @@ function say(raw: string): boolean {
   const text = cleanText(raw, 240);
   if (!text || !connection) return false;
   connection.sendChat(text);
+  surface.spoke(text);
   addLine(text, { name: selfName, isHost: connection.selfIsHost, isAgent: agent.active, isSelf: true });
   chatLog.scrollTop = chatLog.scrollHeight;
   if (!players.size) addLine('Nobody else is here yet, so nobody will see that.');
@@ -1920,12 +2064,13 @@ function look() {
   for (const drop of drops) mark(drop, 'o');
   for (const sign of seen.signs) mark(sign, '?');
   for (const chest of chests) mark(chest, 'C');
+  for (const thing of seen.things) mark(thing, 'T');
   if (relic) mark(relic, 'R');
   mark(seen.ship, 'S');
   for (const mob of mobs) mark(mob, mob.type === GUARDIAN ? 'G' : 'm');
   for (const { pilot: other } of landedPlayers().values()) if (other.planet === surface.planet && !other.aboard) mark(other, 'P');
   mark(pilot, '@');
-  const view = near(mobs.map((mob) => ({ kind: statsOf(mob).name, hearts: mob.hp, ...(mob.made ? { by: nameOf(mob.made.owner), says: mob.made.creature.says } : {}), ...toward(mob.x, mob.y - mob.height / 2 + 7) })), 260, 12);
+  const view = near(mobs.map((mob) => ({ kind: MOBS[mob.type].name, hearts: mob.hp, ...toward(mob.x, mob.y - mob.height / 2 + 7) })), 260, 12);
   return {
     ...common,
     you: {
@@ -1940,6 +2085,8 @@ function look() {
     chests: near(chests.map(({ x, y }) => toward(x, y)), 200, 5),
     shots: near(shots.map(({ x, y, vx, vy }) => ({ ...toward(x, y + 7), flying: degrees(Math.atan2(vy, vx)) })), 200, 10),
     signs: near(seen.signs.map(({ x, y, text }) => ({ text, ...toward(x, y) })), 260, 6),
+    // What it's made of only for the closest ones, or this gets long
+    things: near(seen.things.map(({ middle, x, y: _y, ...one }) => ({ ...one, ...toward(x, middle + 7) })), 400, 20).map(({ thing, ...one }, i) => (i < 3 ? { ...one, thing } : one)),
     blocks: seen.blocks,
     // Only where they can buy something
     shop: SHOP.filter(({ id }) => surface.atShip && !surface.upgrades.has(id)).map(({ id, name, about, cost }) => ({ item: id, name, about, cost })),
@@ -1979,6 +2126,8 @@ addEventListener('pageshow', (event) => {
 });
 
 nameInput.value = localStorage.getItem('play-name') ?? '';
+openLink();
+for (const kind of ['pointerup', 'keydown']) addEventListener(kind, () => playing && !agent.active && allowSound());
 new ResizeObserver(resize).observe(stage);
 void document.fonts.load(`16px ${FONT}`);
 resize();

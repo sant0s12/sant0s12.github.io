@@ -8,7 +8,6 @@ for (const design of C.GADGETS) {
   const gadget = C.checkGadget(design);
   assert.deepEqual(C.parseMade({ kind: 'gadget', gadget }, false, 4, 100), { kind: 'gadget', gadget }, gadget.name);
 }
-for (const creature of C.CREATURES) assert.equal(C.checkCreature(creature).name, creature.name);
 
 // Whoever breaks a limit hears which one.
 const dot = ['yy'];
@@ -20,10 +19,9 @@ assert.throws(() => C.checkGadget({ rows: dot, run: 'alert(1)' }), /don't know "
 assert.throws(() => C.checkShip({ rows: ['q'.repeat(20)] }), /no color/);
 assert.throws(() => C.checkShip({ rows: ['r'.repeat(50)] }), /too big/);
 assert.throws(() => C.checkShip({ rows: ['r'] }), /too empty/);
-assert.throws(() => C.checkCreature({ ...C.CREATURES[0], hearts: 60 }), /costs/);
 assert.throws(() => C.checkQuest({ title: 'A', goals: [{ name: 'x', place: 9, x: 1, y: 1 }] }, 4), /goal/);
 assert.deepEqual(C.checkQuest({ title: 'A', goals: [{ defeat: 'Dragon' }] }, 4).goals, [{ name: 'Defeat Dragon', defeat: 'Dragon' }]);
-for (const bad of [null, [], 'ship', {}, { kind: 'ship' }, { kind: 'summon', id: 1 }, { kind: 'signs', signs: 5 }, { kind: 'banner', text: ' ' }, { kind: 'reached', of: 1, goals: 1 }]) {
+for (const bad of [null, [], 'ship', {}, { kind: 'ship' }, { kind: 'signs', signs: 5 }, { kind: 'banner', text: ' ' }, { kind: 'reached', of: 1, goals: 1 }]) {
   assert.equal(C.parseMade(bad, false, 4, 100), null);
 }
 const blocks = C.supply(10, 2);

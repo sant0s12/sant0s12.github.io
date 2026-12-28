@@ -1,6 +1,5 @@
 /** Rules on planets: `pnpm test` */
 import assert from 'node:assert/strict';
-import { CREATURES, checkCreature } from '../src/game/creations.ts';
 import * as P from '../src/game/planets.ts';
 
 let seed = 1;
@@ -184,21 +183,6 @@ P.PLANETS.forEach((_, i) => {
   assert.ok(P.isBuilt(a.blocks[wall]) && P.crack(a, wall, 1), 'one shot breaks it');
 }
 
-// ── Creatures that players made ──
-for (const design of [...CREATURES, { ...CREATURES[0], moves: 'hops' }]) {
-  const creature = checkCreature(design);
-  const world = P.buildWorld(1);
-  const prey = { x: world.pads[1] * P.TILE + 90, y: world.ground[world.pads[1]] * P.TILE };
-  const home = { x: world.pads[1] * P.TILE, y: prey.y };
-  const mob = P.makeMob(9, P.CUSTOM, home.x, home.y, { creature, owner: 'me', ...home });
-  let shots = 0;
-  for (let step = 0; step < 900; step++) {
-    shots += P.stepMob(world, mob, prey, dt, random).length;
-    assert.ok(mob.made && mob.type === P.CUSTOM);
-    assert.ok(!P.isBlocked(world, mob.x, mob.y, mob.width, mob.height), `${creature.name} is stuck`);
-  }
-  assert.equal(shots > 0, creature.shoots > 0, `${creature.name} shoots`);
-}
 {
   const world = P.buildWorld(0);
   const y = world.ground[world.pads[0]] * P.TILE;

@@ -28,6 +28,7 @@ import Base from "@/layouts/Base.astro";
           <button type="submit" value="practice">Practice</button>
           <button type="submit" value="wild">Wild arena</button>
         </div>
+        <p id="link-note" role="status" hidden></p>
         <p>In the wild arena, cheating is allowed.</p>
         <p>Players connect directly, so they can see your IP address.</p>
       </form>
@@ -40,6 +41,7 @@ import Base from "@/layouts/Base.astro";
       <div id="shop" aria-label="Workshop" hidden></div>
       <div id="studio" aria-label="Create" hidden></div>
       <div id="builder" hidden></div>
+      <div id="gift" role="status" hidden></div>
       <button type="button" id="gadget" tabindex="-1" hidden></button>
       <button type="button" id="rocket" tabindex="-1" hidden>Rocket</button>
       <button type="button" id="fire" tabindex="-1">Fire</button>
@@ -562,6 +564,163 @@ import Base from "@/layouts/Base.astro";
 
   #builder .row span {
     flex: 1;
+  }
+
+  #studio textarea {
+    width: 100%;
+    padding: 0.4rem 0.6rem;
+    /* Below 16px iOS zooms the page when the field gets focus. */
+    font: 1.2rem var(--pixel-font);
+    line-height: 1.15;
+    color: var(--foreground);
+    background: #171c42;
+    border: var(--edge) solid var(--border);
+    border-radius: 0;
+    resize: vertical;
+  }
+
+  #studio details textarea {
+    font: 16px monospace;
+  }
+
+  #studio summary {
+    padding: 0.4rem 0;
+    cursor: pointer;
+  }
+
+  /* One row to swipe through */
+  #studio .shelf {
+    display: flex;
+    gap: 0.1rem;
+    overflow-x: auto;
+    overscroll-behavior: contain;
+    touch-action: pan-x pan-y;
+  }
+
+  #game #studio .pick {
+    display: grid;
+    flex: none;
+    place-items: center;
+    align-content: end;
+    gap: 0.2rem;
+    width: 5.6rem;
+    height: 5rem;
+    padding: 0.3rem;
+    font-size: 1.05rem;
+    line-height: 1;
+  }
+
+  #studio .pick canvas {
+    width: auto;
+    max-width: none;
+    border: 0;
+    cursor: inherit;
+    touch-action: inherit;
+  }
+
+  #studio .pick span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  #game #studio .pick[aria-pressed="true"] {
+    background: #7d4fc4;
+  }
+
+  #studio .card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
+    padding: 0.6rem;
+    background: #1b2150;
+    border: var(--edge) solid var(--border);
+  }
+
+  #studio .card > strong {
+    font-size: 1.4rem;
+    font-weight: 400;
+    color: var(--primary);
+  }
+
+  #studio ul {
+    margin: 0;
+    padding: 0 0 0 1.1rem;
+    list-style: square;
+  }
+
+  #studio .note:empty {
+    display: none;
+  }
+
+  #studio .here,
+  #studio .line {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+  }
+
+  #studio .here span {
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
+
+  #studio .line > :is(select, input) {
+    flex: 1;
+    min-width: 0;
+  }
+
+  #game #stage:has(#builder:not([hidden])) #fire {
+    display: none;
+  }
+
+  #gift {
+    position: absolute;
+    right: 0;
+    bottom: 0.8rem;
+    left: 0;
+    /* Above the Create panel, which often is where somebody asked for it */
+    z-index: 4;
+    display: grid;
+    gap: 0.4rem;
+    width: min(24rem, calc(100% - 1.5rem));
+    max-height: calc(100% - 1.6rem);
+    margin: 0 auto;
+    padding: 0.7rem;
+    overflow-y: auto;
+    touch-action: pan-y;
+    line-height: 1.15;
+    background: var(--background);
+    box-shadow:
+      0 0 0 var(--edge) var(--border),
+      inset 0 0 0 var(--edge) #6a7fd6;
+  }
+
+  #gift .top {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.7rem;
+  }
+
+  #gift canvas {
+    flex: none;
+    image-rendering: pixelated;
+  }
+
+  #gift strong {
+    font-weight: 400;
+    color: var(--primary);
+  }
+
+  #gift p {
+    margin: 0.2rem 0 0;
+  }
+
+  #gift .row {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.3rem;
   }
 
   #actions {

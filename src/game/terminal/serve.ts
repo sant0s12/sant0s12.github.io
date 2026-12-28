@@ -9,7 +9,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Starfolly, Held } from '../agent.ts';
 import { addressFile } from './home.ts';
-import { checkSteps, describe, parseMaking, parsePress, tellEvents, type Step } from './words.ts';
+import { checkSteps, describe, parseGiving, parseMaking, parsePress, tellEvents, type Step } from './words.ts';
 
 const { starfolly } = globalThis as unknown as { starfolly: Starfolly };
 
@@ -19,7 +19,7 @@ const ANSWERS = ['ask', 'accept', 'decline', 'end'] as const;
 const MAX_BODY = 100_000;
 
 const NOT_PLAYING = "You're not in the game. Use join first.";
-const NOTHING_TO_DO = 'Nothing to do here. Fly over a planet to land, or go back to your ship to take off.';
+const NOTHING_TO_DO = 'Nothing to do here. Go to a thing that can be used, fly over a planet to land, or go back to your ship to take off.';
 const NO_ROCKET = "You can't right now. Crates in space and the workshop have rockets.";
 const NO_SALE = "You can't buy that. You need to be at your ship and have enough crystals.";
 const NOT_SENT = "Couldn't send that. Chat only works online.";
@@ -31,7 +31,12 @@ const NO_GADGET = 'Your gadget is still reloading, or you have none. Make one wi
 const MAKE: Record<string, (data: Record<string, unknown>) => string> = {
   ship: (data) => `You fly ${starfolly.ship(data)}.`,
   gadget: (data) => `You have ${starfolly.gadget(data)}. Use it with "use".`,
-  creature: (data) => `${starfolly.summon(data)} is here.`,
+  thing({ dx, dy, ...thing }) {
+    const { name } = starfolly.thing(thing, { dx: dx as number, dy: dy as number }) as { name: string };
+    return `${name} is here.`;
+  },
+  give: ({ to, ...gift }) => `You gave ${to} ${starfolly.give(to as string, gift)}. They see what it does, and can put it somewhere.`,
+  remove: ({ name }) => (starfolly.remove(name as string), 'It is gone.'),
   build({ rows, dx, dy }) {
     const { placed, skipped } = starfolly.build(rows, { dx: dx as number, dy: dy as number }) as { placed: number; skipped: number };
     return `Placed ${placed} blocks.${skipped ? ` ${skipped} had no room.` : ''}`;
@@ -142,7 +147,7 @@ async function command({ args: [name, ...rest], cwd }: { args: string[]; cwd: st
   }
   if (!playing()) return NOT_PLAYING;
   if (Object.hasOwn(MAKE, name)) {
-    const data = name === 'sign' || name === 'announce' ? { text: rest.join(' ') } : name === 'quest' && rest[0] === 'end' ? {} : parseMaking(rest, (file) => readFileSync(resolve(cwd, file), 'utf8'));
+    const data = name === 'remove' ? { name: rest.join(' ') } : name === 'give' ? parseGiving(rest, (file) => readFileSync(resolve(cwd, file), 'utf8')) : name === 'sign' || name === 'announce' ? { text: rest.join(' ') } : name === 'quest' && rest[0] === 'end' ? {} : parseMaking(rest, (file) => readFileSync(resolve(cwd, file), 'utf8'));
     return report(MAKE[name](data));
   }
   switch (name) {

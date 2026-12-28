@@ -6,13 +6,15 @@ import {
   THEMES, Terrain, paintHills, putChest, putCracks, putCrystal, putGem, putGlow, putHills, putLava, putLight, putMob,
   putPilot, putPlant, putRelic, putSatchel, putSign, type Lamp,
 } from './ground-art';
-import { LETTERS, SIGN_LENGTH, checkCreature, checkPicture, BUILD_SIZE, supply, type Creature, type Sign } from './creations';
+import { LETTERS, SIGN_LENGTH, checkPicture, BUILD_SIZE, supply, type Gadget, type Sign } from './creations';
+import { ThingWorld, signOf } from './thing-world';
+import { START, boxOf, checkThing, lookOf, frameOf, type Thing, type ThingMade } from './things';
 import type { Connection } from './net';
 import {
-  AIR, BLAST_RADIUS, BOMB, COLUMNS, CUSTOM, FUEL, GUARDIAN, HUNTER, LAVA, LENGTH, MOBS, ORE, PILOT_HP, PLAIN, PLANETS, SPIT, STRONG, TILE,
-  applyEdit, blastBlocks, blockAt, breakBlock, build, canBuild, isSolid, spreadMobs, statsOf, wrapColumn, buildWorld, canSee, crack, deltaX, findDen, inLava, isBlocked, makeMob, makePilot, makeZap,
+  AIR, BLAST_RADIUS, BOMB, COLUMNS, CUSTOM, FUEL, ROWS, GUARDIAN, HUNTER, LAVA, LENGTH, MOBS, ORE, PILOT_HP, PLAIN, PLANETS, SPIT, STRONG, TILE,
+  applyEdit, blastBlocks, blockAt, breakBlock, build, canBuild, isSolid, spreadMobs, wrapColumn, buildWorld, canSee, crack, deltaX, findDen, inLava, isBlocked, makeMob, makePilot, makeZap,
   moveBody, stepMob, stepPilot, stepZap, wrapX, zapHits,
-  type Body, type Made, type Mob, type RemoteEdit, type Pilot, type RemoteMob, type RemotePilot, type RemoteZap, type World, type Zap,
+  type Body, type Mob, type RemoteEdit, type Pilot, type RemoteMob, type RemotePilot, type RemoteZap, type World, type Zap,
 } from './planets';
 import { MAX_HP, cleanText, type Ship } from './sim';
 
@@ -50,13 +52,14 @@ type Host = {
   /** We lost hearts, but live. */
   hurt(by: string, hearts: number): void;
   takeOff(planet: number): void;
-  /** Whether a player is still in the game */
-  present(id: string): boolean;
   isHidden(id: string): boolean;
   /** The drawing of somebody's ship */
   shipRows(id: string): string[] | null;
-  creatureDied(name: string, owner: string): void;
-  summoned(id: number, x: number, y: number, creature: Creature): void;
+  /** Somebody shot a thing to pieces. */
+  defeated(name: string, owner: string): void;
+  selfName(): string;
+  sendThing(made: ThingMade): void;
+  give(gadget: Gadget): void;
   signed(signs: Sign[]): void;
   wild(): boolean;
   /** Whether we're busy making something */
@@ -76,7 +79,8 @@ type Drop = Body & { kind: 'crystal' | 'heart' | 'rocket'; age: number };
 const BLOCKS = 300;
 const BLOCKS_PER_SECOND = 8;
 const BUILD_REACH = 400;
-const MOST_CREATURES = 3;
+/** How far a thing throws, per step of `push` */
+const PUSH = 46;
 const SIGNS_KEPT = 60;
 const cellOf = (x: number, y: number) => Math.floor(y / TILE) * COLUMNS + wrapColumn(Math.floor(x / TILE));
 const spotOf = (cell: number) => ({ x: (cell % COLUMNS) * TILE + TILE / 2, y: (Math.floor(cell / COLUMNS) + 1) * TILE });
@@ -145,13 +149,57 @@ export class Surface {
   /** Blocks waiting to be sent, so that a line of them is one message */
   #changed = new Set<number>();
   #signs: Sign[] = [];
-  /** Creatures that players made, by the number of the creature */
-  #made = new Map<number, Made & { planet: number }>();
+  /** What players and their agents came up with */
+  readonly things: ThingWorld;
+  #light = 0;
+  #fast = 0;
+  /** A thing that is about to be put somewhere, in pixels of the art */
+  ghost: { thing: Thing; x: number; y: number } | null = null;
   /** Who built what, to hide it if we want to */
   #builders = PLANETS.map(() => new Map<number, string>());
 
   constructor(host: Host) {
     this.#host = host;
+    const alive = () => this.phase === 'foot' && this.pilot.respawn <= 0;
+    this.things = new ThingWorld({
+      selfId: host.selfId,
+      selfName: host.selfName,
+      wild: host.wild,
+      isHidden: host.isHidden,
+      whereIs: (id) => {
+        if (id === host.selfId()) return this.active && alive() ? this.pilot : null;
+        const pilot = this.#here().get(id)?.pilot;
+        return pilot && !pilot.aboard && pilot.hp > 0 ? pilot : null;
+      },
+      around: () => [...(alive() ? [this.pilot] : []), ...[...this.#here().values()].flatMap(({ pilot }) => (pilot.aboard || pilot.hp <= 0 ? [] : [pilot]))],
+      sendThing: host.sendThing,
+      sendAct: (id, rule, value, to) => host.connection()?.sendAct(id, rule, value, to),
+      hurt: (hearts, by) => this.#hurt(hearts, by, 0),
+      heal: (hearts) => void (this.pilot.hp = Math.min(PILOT_HP, this.pilot.hp + hearts)),
+      push: (x, y) => {
+        const { pilot } = this;
+        if (x) pilot.vx = x * PUSH;
+        if (y) pilot.vy = y * PUSH;
+        pilot.grounded = false;
+      },
+      teleport: ({ x, y }) => {
+        const { pilot } = this;
+        this.#burst(pilot.x, pilot.y - 7, 14, ['#ffffff', '#ff8ad8', '#8f4fd8']);
+        Object.assign(pilot, { x: wrapX(x), y: Math.min(ROWS * TILE - 2 * TILE, Math.max(0, y)), vx: 0, vy: 0 });
+        this.#freeSelf();
+        this.#burst(pilot.x, pilot.y - 7, 14, ['#ffffff', '#ff8ad8', '#8f4fd8']);
+      },
+      light: (seconds) => void (this.#light = seconds),
+      fast: (seconds) => void (this.#fast = seconds),
+      give: host.give,
+      explode: ({ x, y }, radius, mine) => {
+        this.#burst(x, y, 40, ['#fff3a8', '#ffb02e', '#e5482d', '#6d6780'], 130);
+        if (mine) this.#break(blastBlocks(this.#world, x, y, radius));
+      },
+      shoot: ({ x, y }, angle, owner, id) => this.#fire(x, y, angle, SPIT, owner, id),
+      sparks: (x, y, count, colors) => this.#burst(x, y, count, colors),
+      defeated: host.defeated,
+    });
   }
 
   get active() {
@@ -185,6 +233,8 @@ export class Surface {
   reset() {
     this.planet = -1;
     this.#signs = [];
+    this.things.reset();
+    this.ghost = null;
     this.#supply = supply(BLOCKS, BLOCKS_PER_SECOND);
     this.#builders = PLANETS.map(() => new Map());
     this.#worlds = [];
@@ -205,7 +255,8 @@ export class Surface {
     this.#mobs = [];
     this.#sparks = [];
     this.#goals.clear();
-    this.#made.clear();
+    this.#light = this.#fast = 0;
+    this.ghost = null;
     this.#leads = false;
   }
 
@@ -292,6 +343,7 @@ export class Surface {
       satchel: this.#satchel?.planet === this.planet ? this.#satchel : null,
       signs: this.#visibleSigns(),
       blocks: this.blocks,
+      things: this.things.view(this.planet, this.usable),
     };
   }
 
@@ -448,41 +500,59 @@ export class Surface {
       .map((sign) => ({ ...sign, ...spotOf(sign.cell) }));
   }
 
-  // ── Creatures that players made ──
+  // ── Things ──
 
-  summon(input: unknown) {
-    if (!this.#onFoot) throw new Error('You can only summon creatures on foot, on a planet.');
-    const creature = checkCreature(input, this.#host.wild());
-    const own = this.#host.selfId();
-    if (!this.#host.wild() && [...this.#made.values()].filter(({ owner }) => owner === own).length >= MOST_CREATURES) {
-      throw new Error(`You already have ${MOST_CREATURES} creatures here.`);
+  /** Puts a thing on the planet, in front of us or `dx` and `dy` blocks from our feet. */
+  putThing(input: unknown, dx: number | null = null, dy = 0) {
+    if (!this.#onFoot) throw new Error('You can only put things on a planet, while you are on foot.');
+    if (dx !== null && (!Number.isFinite(dx) || !Number.isFinite(dy))) throw new Error('"dx" and "dy" are blocks from your feet.');
+    const thing = checkThing(input, this.#host.wild());
+    const at = ThingWorld.spotFor(this.#world, thing, this.pilot, dx, dy);
+    if (!ThingWorld.reaches(this.pilot, at)) throw new Error('That is too far away.');
+    return this.things.place(thing, this.planet, at.x, at.y);
+  }
+
+  /** Shows a thing before it's put somewhere, first next to us. */
+  showGhost(thing: Thing, screen: number) {
+    const { x, y } = ThingWorld.spotFor(this.#world, thing, this.pilot, null, 0);
+    const { width, height } = boxOf(thing, START);
+    this.ghost = { thing, x: Math.max(width / 2, Math.min(screen - width / 2, this.#sx(x))), y: Math.max(height, this.#sy(y) - 1) };
+  }
+  /** Puts it where the ghost is. Close to the ground, it stands on it. */
+  putGhost() {
+    if (!this.ghost) return null;
+    if (!this.#onFoot) throw new Error('You can only put things on a planet, while you are on foot.');
+    const { thing, x, y } = this.ghost;
+    const at = this.#settle(x, y);
+    if (!ThingWorld.reaches(this.pilot, at)) throw new Error('That is too far away.');
+    return this.things.place(thing, this.planet, at.x, at.y);
+  }
+  #settle(x: number, y: number) {
+    const [wx, wy] = [wrapX(x + this.#left), y + this.#top];
+    const column = Math.floor(wx / TILE);
+    const row = Math.floor(wy / TILE);
+    // A bit above the finger, so it can be seen, and on the ground if that's near
+    for (const down of [0, 1, 2, 3, -1, -2, -3]) {
+      if (isSolid(blockAt(this.#world, column, row + down)) && !isSolid(blockAt(this.#world, column, row + down - 1))) return { x: wx, y: (row + down) * TILE };
     }
-    const id = this.#newId();
-    const { width, height } = statsOf({ type: CUSTOM, made: { creature, owner: own, x: 0, y: 0 } });
-    const { pilot } = this;
-    const side = Math.cos(pilot.aim) < 0 ? -1 : 1;
-    // Next to us, as far as there's room
-    const reach = [48, 36, 26, 18, 10, 0].find((far) => !isBlocked(this.#world, pilot.x + side * far, pilot.y - 2, width, height));
-    if (reach === undefined) throw new Error('There is no room for it here.');
-    const [x, y] = [Math.round(wrapX(pilot.x + side * reach)), Math.round(pilot.y - 2)];
-    this.addCreature(id, this.planet, x, y, creature, own);
-    this.#host.summoned(id, x, y, creature);
-    return creature;
+    return { x: wx, y: Math.round(wy) };
   }
 
-  addCreature(id: number, planet: number, x: number, y: number, creature: Creature, owner: string) {
-    if (planet !== this.planet || this.#made.size > 40) return;
-    const made = { creature, owner, x, y, planet };
-    this.#made.set(id, made);
-    const known = this.#mobs.find((mob) => mob.id === id);
-    if (known) known.made = made;
-    else if (this.#leader() === this.#host.selfId()) this.#mobs.push(makeMob(id, CUSTOM, x, y, made));
-    this.#burst(x, y - 8, 18, ['#ffffff', '#ff8ad8', '#7fd8f2', '#ffe15a']);
+  /** Something close that can be used */
+  get usable() {
+    if (!this.#onFoot) return null;
+    const one = this.things.usable(this.pilot, this.planet);
+    // At the ship, whichever is closer
+    return one && this.atShip && Math.abs(deltaX(this.pilot.x, this.shipX)) < Math.abs(deltaX(this.pilot.x, one.x)) ? null : one;
   }
-
-  /** The ones of ours that live, for somebody who just joined */
-  creatures(): { id: number; x: number; y: number; creature: Creature }[] {
-    return this.#mobs.flatMap(({ id, x, y, made }) => (made?.owner === this.#host.selfId() ? [{ id, x: Math.round(x), y: Math.round(y), creature: made.creature }] : []));
+  useThing() {
+    const one = this.usable;
+    if (one) this.things.use(one);
+    return one !== null;
+  }
+  /** We said something. */
+  spoke(text: string) {
+    if (this.#onFoot) this.things.listen(text, this.pilot, this.planet);
   }
 
   // ── For gadgets ──
@@ -503,6 +573,9 @@ export class Surface {
     pilot.vx += push.x;
     pilot.vy += push.y - Math.abs(push.x) * 0.3;
   }
+  hitThing(id: number, hearts: number) {
+    this.things.hit(id, hearts);
+  }
   hitMob(id: number, hearts: number, push: { x: number; y: number }) {
     const mob = this.#mobs.find((one) => one.id === id);
     if (!mob || !this.#leads) return;
@@ -515,8 +588,10 @@ export class Surface {
 
   /** How creatures sign their shots and bites */
   #mobName(id: number | undefined) {
+    const thing = this.things.get(id ?? -1);
+    if (thing) return signOf(thing.thing.name);
     const mob = this.#mobs.find((one) => one.id === id);
-    return !mob ? `mob:${GUARDIAN}` : mob.made ? `mob:${CUSTOM}:${mob.made.creature.name}` : `mob:${mob.type}`;
+    return `mob:${mob ? mob.type : GUARDIAN}`;
   }
 
   zap(id: string, zap: RemoteZap) {
@@ -526,9 +601,11 @@ export class Surface {
 
   mobs(id: string, planet: number, mobs: RemoteMob[]) {
     if (planet !== this.planet || this.#leader() !== id) return;
-    this.#goals = new Map(mobs.map((mob) => [mob.id, mob]));
-    this.#mobs = mobs.map((goal) => {
-      const mob = this.#mobs.find((one) => one.id === goal.id) ?? makeMob(goal.id, goal.type, goal.x, goal.y, this.#made.get(goal.id));
+    this.things.moved(planet, mobs.filter(({ type }) => type === CUSTOM));
+    const wild = mobs.filter(({ type }) => type !== CUSTOM);
+    this.#goals = new Map(wild.map((mob) => [mob.id, mob]));
+    this.#mobs = wild.map((goal) => {
+      const mob = this.#mobs.find((one) => one.id === goal.id) ?? makeMob(goal.id, goal.type, goal.x, goal.y);
       mob.hp = goal.hp;
       mob.facing = goal.facing;
       return mob;
@@ -539,8 +616,7 @@ export class Surface {
     if (type === GUARDIAN) this.#guardianFell(planet, performance.now());
     if (planet !== this.planet || this.#leader() !== from) return;
     this.#mobs = this.#mobs.filter((mob) => mob.id !== id);
-    this.#loot(type, x, y, this.#made.get(id));
-    this.#made.delete(id);
+    this.#loot(type, x, y);
   }
 
   /** Another player on this planet died. */
@@ -594,13 +670,19 @@ export class Surface {
         this.pilot.fuel = this.#tank;
       }
     } else {
-      stepPilot(world, pilot, input, dt * this.pace, this.#tank);
+      this.#light -= dt;
+      this.#fast -= dt;
+      const before = { x: pilot.x, y: pilot.y };
+      if (this.#light > 0 && !pilot.grounded) pilot.vy -= PLANETS[this.planet].gravity * 0.75 * dt;
+      stepPilot(world, pilot, input, dt * this.pace * (this.#fast > 0 ? 1.6 : 1), this.#tank);
+      this.things.meet(world, pilot, before);
       if (inLava(world, pilot)) this.#hurt(1, 'lava', 0);
       this.#shoot(input);
       this.#touch(dt);
     }
 
     this.#moveMobs(dt, now);
+    this.things.update(world, dt, this.#leads);
     this.#moveZaps(dt);
     this.#sendChanges();
     this.#moveDrops(dt);
@@ -621,6 +703,7 @@ export class Surface {
   /** Everyone to shoot at. Pilots seem closer than they are, so aiming prefers them to creatures. */
   #enemies() {
     const found = this.#mobs.map((mob) => ({ x: mob.x, y: mob.y - mob.height / 2, weight: mob.type === HUNTER ? 0.6 : 1 }));
+    for (const one of this.things.targets(this.planet)) if (one.enemy) found.push({ x: one.x, y: one.y - one.height / 2, weight: 1 });
     for (const { pilot, ally } of this.#here().values()) {
       if (!ally && !pilot.aboard && pilot.hp > 0) found.push({ x: pilot.x, y: pilot.y - 7, weight: 0.6 });
     }
@@ -760,24 +843,20 @@ export class Surface {
           if (mob.type === HUNTER) this.#zaps.push(makeZap(mob.x, y, angle, PLAIN, BOT));
           else this.#fire(mob.x, y, angle, SPIT, this.#mobName(mob.id), mob.id);
         }
-        if (mob.made ? !this.#host.present(mob.made.owner) : target && target.d > 430 && mob.type !== HUNTER) mob.hp = Math.min(mob.hp, -1000);
+        if (target && target.d > 430 && mob.type !== HUNTER) mob.hp = Math.min(mob.hp, -1000);
       }
       spreadMobs(world, this.#mobs, dt);
       for (const mob of this.#mobs) {
         if (mob.hp > 0) continue;
-        if (mob.hp <= -1000) {
-          this.#made.delete(mob.id);
-          continue;
-        }
+        if (mob.hp <= -1000) continue;
         connection?.sendMobEnd(this.planet, mob.id, mob.type, mob.x, mob.y);
         if (mob.type === GUARDIAN) this.#guardianFell(this.planet, now);
-        this.#loot(mob.type, mob.x, mob.y, mob.made);
-        this.#made.delete(mob.id);
+        this.#loot(mob.type, mob.x, mob.y);
       }
       this.#mobs = this.#mobs.filter((mob) => mob.hp > 0);
       if (connection && now - this.#lastMobSend > MOB_INTERVAL && this.#here().size) {
         this.#lastMobSend = now;
-        connection.sendMobs(this.planet, this.#mobs);
+        connection.sendMobs(this.planet, [...this.#mobs, ...this.things.movers(this.planet)]);
       }
     } else {
       for (const mob of this.#mobs) {
@@ -796,7 +875,7 @@ export class Surface {
     if (guardian) this.#guardianHp[this.planet] = guardian.hp;
     if (!alive) return;
     for (const mob of this.#mobs) {
-      const { damage } = statsOf(mob);
+      const { damage } = MOBS[mob.type];
       const dx = deltaX(mob.x, pilot.x);
       const overlaps = pilot.y > mob.y - mob.height && pilot.y - pilot.height < mob.y;
       if (damage && overlaps && Math.abs(dx) < (mob.width + pilot.width) / 2 - 1) {
@@ -825,13 +904,15 @@ export class Surface {
     if (this.#nextMob > 0 || !prey.length) return;
     this.#nextMob = 1.2 + Math.random() * 1.6;
     const around = prey[Math.floor(Math.random() * prey.length)];
-    const near = this.#mobs.filter((mob) => mob.type < GUARDIAN && Math.abs(deltaX(mob.x, around.x)) < 300).length;
     const deep = around.y / TILE - world.ground[Math.floor(around.x / TILE)] > 12;
-    if (near >= (deep ? 5 : 3) || this.#mobs.filter((mob) => !mob.made).length > 9) return;
+    // Around the ship it's quiet, so newcomers can look around and build.
+    if (!deep && Math.abs(deltaX(around.x, this.shipX)) < 110) return;
+    const near = this.#mobs.filter((mob) => mob.type < GUARDIAN && Math.abs(deltaX(mob.x, around.x)) < 300).length;
+    if (near >= (deep ? 5 : 2) || this.#mobs.length > 9) return;
     const types = PLANETS[this.planet].mobs;
     const type = types[Math.floor(Math.random() * types.length)];
     const den = findDen(world, around, type);
-    if (den && Math.abs(deltaX(den.x, this.shipX)) > 60) this.#mobs.push(makeMob(this.#newId(), type, den.x, den.y));
+    if (den && Math.abs(deltaX(den.x, this.shipX)) > 170) this.#mobs.push(makeMob(this.#newId(), type, den.x, den.y));
   }
 
   #guardianFell(planet: number, now: number) {
@@ -844,12 +925,10 @@ export class Surface {
     return ++this.#nextId * 1000 + Math.floor(Math.random() * 1000);
   }
 
-  #loot(type: number, x: number, y: number, made?: Made) {
+  #loot(type: number, x: number, y: number) {
     const { slime, ore } = THEMES[this.planet];
     this.#burst(x, y - 6, type === GUARDIAN ? 70 : 16, type === GUARDIAN ? ['#fff', '#ffe15a', ...ore] : [slime.r, slime.p, slime.d]);
-    if (made) this.#host.creatureDied(made.creature.name, made.owner);
-    // Nobody gets rich by hunting their own creatures.
-    if (made?.owner !== this.#host.selfId()) this.#drop('crystal', x, y - 6, statsOf({ type, made }).loot);
+    this.#drop('crystal', x, y - 6, MOBS[type].loot);
     if (type === GUARDIAN) {
       this.#flash = 0.35;
       this.#drop('heart', x, y - 6, 3);
@@ -875,7 +954,9 @@ export class Surface {
         const power = zap.kind === STRONG ? 2 : 1;
         this.#break(blocks.filter((index) => crack(world, index, power)));
       }
-      const friendly = !mine && this.#host.isAlly(zap.owner);
+      // Things only hurt whoever attacked them before.
+      const fromThing = zap.owner.startsWith(`mob:${CUSTOM}:`);
+      const friendly = !mine && (this.#host.isAlly(zap.owner) || (fromThing && !this.things.isEnemy(zap.owner.slice(6))));
       if (zap.life > 0 && !mine && !friendly && pilot.respawn <= 0 && this.phase === 'foot' && zapHits(zap, pilot)) {
         zap.life = 0;
         hit = true;
@@ -898,6 +979,12 @@ export class Surface {
           if (lead && mob.type !== GUARDIAN) mob.vx += Math.sign(zap.vx) * 45;
         }
       }
+      const struck = zap.life > 0 && !fromMob && this.things.target(zap, this.planet);
+      if (struck) {
+        zap.life = 0;
+        hit = true;
+        if (mine && zap.kind !== BOMB) this.things.hit(struck.id, zap.kind === STRONG ? 2 : 1);
+      }
       if (zap.kind === BOMB && zap.life <= 0) this.#explode(zap, mine, lead);
       else if (hit) this.#burst(zap.x, zap.y, 4, ['#fff3a8', '#ffffff']);
     }
@@ -907,7 +994,12 @@ export class Surface {
   #explode(zap: Zap, mine: boolean, lead: boolean) {
     const { pilot } = this;
     this.#burst(zap.x, zap.y, 46, ['#fff3a8', '#ffb02e', '#e5482d', '#6d6780'], 150);
-    if (mine) this.#break(blastBlocks(this.#world, zap.x, zap.y, BLAST_RADIUS));
+    if (mine) {
+      this.#break(blastBlocks(this.#world, zap.x, zap.y, BLAST_RADIUS));
+      for (const one of this.things.targets(this.planet)) {
+        if (Math.hypot(deltaX(zap.x, one.x), one.y - one.height / 2 - zap.y) < 34 + one.width / 2) this.things.hit(one.id, 8);
+      }
+    }
     const dx = deltaX(zap.x, pilot.x);
     const dy = pilot.y - 7 - zap.y;
     const distance = Math.hypot(dx, dy);
@@ -1056,6 +1148,7 @@ export class Surface {
       if (block === ORE) see('ore', 'Shoot this rock for crystals', x * TILE + 4, y * TILE + 4);
       if (block === LAVA) see('lava', "Lava. Don't touch it!", x * TILE + 4, y * TILE + 4);
     }
+    if (this.atShip) tip('things', 'Tap Create to put things on this planet: a trampoline, a ghost, or whatever you like', own);
     if (!this.relics.has(planet)) tip('relic', 'The golden arrow leads to a relic, deep down. Find all four!', own);
   }
 
@@ -1136,19 +1229,25 @@ export class Surface {
       else if (drop.kind === 'heart') putHeart(pen, x, y - 4, true);
       else putRocket(pen, x, y - 4, -Math.PI / 4, this.#host.tint());
     }
+    this.things.draw(
+      pen, planet, now, pilot, this.#spot, visible, lamps,
+      (text, x, y) => this.#host.label(text, x, y, 17, '#ff8ad8'),
+      (text, x, y) => this.#speech(text, x, y, '#ffffff'),
+    );
+    if (this.ghost) {
+      const { thing, x, y } = this.ghost;
+      const at = this.#settle(x, y);
+      const spot = this.#spot(at.x, at.y);
+      pen.globalAlpha = 0.6 + Math.sin(now / 150) * 0.2;
+      this.things.drawLook(pen, frameOf(lookOf(thing, START), now), thing.size, spot.x, spot.y);
+      pen.globalAlpha = 1;
+      lamps.push({ ...spot, power: 1.2 });
+    }
     for (const mob of this.#mobs) {
       const [x, y] = [this.#sx(mob.x), this.#sy(mob.y)];
       if (!visible(x, y)) continue;
       const aim = Math.atan2(pilot.y - 7 - (mob.y - mob.height / 2), deltaX(mob.x, pilot.x));
-      if (mob.made && !this.#host.isHidden(mob.made.owner)) {
-        const { rows, says, name, moves } = mob.made.creature;
-        const bob = moves === 'stands' ? 0 : Math.round(Math.abs(Math.sin(now / 160 + mob.id)));
-        putDrawn(pen, rows, x, y + 1 - bob, mob.facing);
-        lamps.push({ x, y: y - 6, power: 0.5 });
-        const close = Math.hypot(deltaX(pilot.x, mob.x), pilot.y - mob.y) < 70;
-        if (says && close) this.#speech(says, x, y - rows.length - 10, '#ffffff');
-        else this.#host.label(name, x, y - rows.length - 10, 17, '#ff8ad8');
-      } else putMob(pen, planet, mob, x, y, now, GRAY, aim);
+      putMob(pen, planet, mob, x, y, now, GRAY, aim);
       if (mob.type === GUARDIAN) lamps.push({ x, y: y - 13, power: 0.8 });
     }
     for (const { pilot: other, tint, name } of others.values()) {
@@ -1296,7 +1395,7 @@ export class Surface {
       pen.fillRect(x - width / 2, y, Math.round(width * Math.max(0, share)), 2);
     };
     for (const mob of this.#mobs) {
-      const { hp } = statsOf(mob);
+      const { hp } = MOBS[mob.type];
       if (mob.hp >= hp) continue;
       const wide = mob.type === GUARDIAN ? 34 : 12;
       bar(this.#sx(mob.x), this.#sy(mob.y - mob.height) - 7, wide, mob.hp / hp, '#e5304a');

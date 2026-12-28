@@ -6,7 +6,6 @@
  * Positions are in pixels of the art. `x` is the middle of a body, `y` its feet.
  */
 
-import { creatureCost, type Creature } from './creations.ts';
 
 export const TILE = 8;
 export const COLUMNS = 192;
@@ -34,7 +33,7 @@ export const CRAWLER = 1;
 export const FLYER = 2;
 export const GUARDIAN = 3;
 export const HUNTER = 4;
-/** Made by a player, see `Creature` */
+/** A thing that moves, see things.ts */
 export const CUSTOM = 5;
 
 export type Planet = {
@@ -487,9 +486,7 @@ export const zapHits = (zap: Zap, body: { x: number; y: number; width: number; h
 
 // ── Creatures ───────────────────────────────────────────────────────────────
 
-/** What a player made up, and where it lives */
-export type Made = { creature: Creature; owner: string; x: number; y: number };
-export type Mob = Body & { id: number; type: number; hp: number; timer: number; facing: number; clock: number; reload?: number; made?: Made };
+export type Mob = Body & { id: number; type: number; hp: number; timer: number; facing: number; clock: number; };
 
 export const MOBS = [
   { name: 'a slime', hp: 3, width: 11, height: 8, damage: 1, loot: 2 },
@@ -499,66 +496,15 @@ export const MOBS = [
   { name: 'Bot', hp: 5, width: PILOT_WIDTH, height: PILOT_HEIGHT, damage: 0, loot: 4 },
   { name: 'a creature', hp: 60, width: 14, height: 10, damage: 0, loot: 0 },
 ];
-/** Hearts, size, damage and crystals, also of creatures that players made */
-export const statsOf = ({ type, made }: Pick<Mob, 'type' | 'made'>) => {
-  if (!made) return MOBS[type];
-  const { creature } = made;
-  return {
-    name: creature.name, hp: creature.hearts, width: Math.max(4, creature.rows[0].length - 2), height: Math.max(4, creature.rows.length - 1),
-    damage: creature.damage, loot: Math.min(12, Math.ceil(creatureCost(creature) / 4)),
-  };
-};
-
-export function makeMob(id: number, type: number, x: number, y: number, made?: Made): Mob {
-  const { hp, width, height } = statsOf({ type, made });
-  return { made, id, type, x: wrapX(x), y, vx: 0, vy: 0, width, height, grounded: false, hp, timer: 1, facing: 1, clock: 0 };
+export function makeMob(id: number, type: number, x: number, y: number): Mob {
+  const { hp, width, height } = MOBS[type];
+  return { id, type, x: wrapX(x), y, vx: 0, vy: 0, width, height, grounded: false, hp, timer: 1, facing: 1, clock: 0 };
 }
 
 type Prey = { x: number; y: number };
 
-const PACE = [0, 0.55, 0.8, 1.1, 1.5, 2];
-
-/** Creatures that players made move like the others, only slower or faster. */
-function stepMade(world: World, mob: Mob, made: Made, prey: Prey | null, dt: number, random: () => number): number[] {
-  const { creature } = made;
-  const near = prey && Math.hypot(deltaX(mob.x, prey.x), prey.y - mob.y) < 260 ? prey : null;
-  const reload = Math.max(1.2, 2.6 - creature.speed * 0.25);
-  if (creature.moves === 'guards') {
-    // Around its home, a bit towards whoever comes close
-    const angle = mob.clock * 0.7 * PACE[creature.speed];
-    const towards = near ? Math.max(-40, Math.min(40, deltaX(made.x, near.x) * 0.4)) : 0;
-    const goal = { x: made.x + towards + Math.cos(angle) * 34, y: made.y - 14 + Math.sin(angle * 2) * 9 };
-    mob.vx = deltaX(mob.x, goal.x) * 1.6 * PACE[creature.speed];
-    mob.vy = (goal.y - mob.y) * 1.6 * PACE[creature.speed];
-    mob.clock += dt;
-    moveBody(world, mob, dt);
-  } else if (creature.moves === 'stands') {
-    mob.vx *= Math.exp(-8 * dt);
-    mob.vy = Math.min(320, mob.vy + PLANETS[world.planet].gravity * dt);
-    mob.clock += dt;
-    moveBody(world, mob, dt);
-  } else {
-    const type = { hops: SLIME, walks: CRAWLER, flies: FLYER }[creature.moves];
-    const timer = mob.timer;
-    mob.made = undefined;
-    mob.type = type;
-    stepMob(world, mob, near, dt * PACE[creature.speed], random);
-    mob.type = CUSTOM;
-    mob.made = made;
-    if (type !== SLIME) mob.timer = timer;
-  }
-  if (near && Math.abs(deltaX(mob.x, near.x)) > 2) mob.facing = Math.sign(deltaX(mob.x, near.x));
-  mob.reload = (mob.reload ?? reload) - dt;
-  const top = mob.y - mob.height / 2;
-  if (!creature.shoots || mob.reload > 0 || !near || !canSee(world, mob.x, top, near.x, near.y - 7)) return [];
-  mob.reload = reload;
-  const aim = Math.atan2(near.y - 7 - top, deltaX(mob.x, near.x));
-  return Array.from({ length: creature.shoots }, (_, i) => aim + (i - (creature.shoots - 1) / 2) * 0.28);
-}
-
 /** Moves a creature towards its prey. Returns the angles it shoots at. */
 export function stepMob(world: World, mob: Mob, prey: Prey | null, dt: number, random = Math.random): number[] {
-  if (mob.made) return stepMade(world, mob, mob.made, prey, dt, random);
   const { gravity } = PLANETS[world.planet];
   mob.timer -= dt;
   mob.clock += dt;

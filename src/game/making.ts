@@ -7,7 +7,7 @@ import {
 import { blastOf, fire, pieces, radiusOf, stepShot, type Air, type Shot } from './flight';
 
 /** Things a gadget can hit. `id` is a player, or something the game moves. */
-export type Target = { id: string; kind: 'self' | 'player' | 'bot' | 'mob'; ally: boolean; x: number; y: number; halfWidth: number; halfHeight: number };
+export type Target = { id: string; kind: 'self' | 'player' | 'bot' | 'mob' | 'thing'; ally: boolean; x: number; y: number; halfWidth: number; halfHeight: number };
 
 /** Where we are: in space or on a planet */
 export type Scene = {
@@ -33,7 +33,7 @@ type Host = {
   sendUse(use: number[], target: string): void;
   /** We got hit. */
   hurt(hearts: number, by: string, push: { x: number; y: number }, from: { x: number; y: number }): void;
-  /** The bot or a creature got hit. */
+  /** The bot, a creature or a thing got hit. */
   damage(target: Target, hearts: number, push: { x: number; y: number }): void;
   crack(x: number, y: number, power: number): void;
   blast(x: number, y: number, radius: number): void;
@@ -126,7 +126,7 @@ export class Making {
     let target = '';
     let nearest = scene.place < 0 ? 900 : 260;
     for (const one of scene.targets()) {
-      if (one.kind === 'self' || one.ally) continue;
+      if (one.kind === 'self' || one.kind === 'thing' || one.ally) continue;
       const distance = Math.hypot(...scene.air.delta(me, one));
       if (distance < nearest) [nearest, target] = [distance, one.id];
     }
@@ -250,7 +250,8 @@ export class Making {
     say(`You finished ${quest.title} ${running.finished === 1 ? 'first, ' : ''}after ${Math.round((now() - running.since) / 1000)} seconds!`);
   }
 
-  creatureDied(name: string, owner: string) {
+  /** A thing is broken. */
+  defeated(name: string, owner: string) {
     for (const running of this.#quests) {
       const goal = running.quest.goals[running.done];
       if (running.by === owner && running === this.#current && goal && 'defeat' in goal && goal.defeat.toLowerCase() === name.toLowerCase()) this.#advance(running);
@@ -322,7 +323,8 @@ export class Making {
     const force = (push * 55 * (shot.piece ? 0.4 : 1)) / length;
     const throws = { x: dx * force, y: dy * force };
     if (target.kind === 'self') this.#host.hurt(hearts, shot.owner, throws, shot);
-    else if (target.kind !== 'player') this.#host.damage(target, hearts, throws); // players count their own hearts
+    // Whoever hits a thing tells the others.
+    else if (target.kind !== 'player' && (target.kind !== 'thing' || shot.owner === this.#host.selfId())) this.#host.damage(target, hearts, throws); // players count their own hearts
   }
 
   // ── Drawing ──

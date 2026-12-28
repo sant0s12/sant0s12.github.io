@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { checkSteps, describe, parseMaking, parsePress, tellEvents } from '../src/game/terminal/words.ts';
+import { checkSteps, describe, parseGiving, parseMaking, parsePress, tellEvents } from '../src/game/terminal/words.ts';
 
 // Presses
 assert.deepEqual(parsePress(['thrust', 'heading=90', '1.5']), [{ controls: { thrust: 1, heading: 90 }, seconds: 1.5 }]);
@@ -29,6 +29,9 @@ assert.deepEqual(parseMaking(['fish.txt', 'name=Red fish', 'dx=-3'], read), { ro
 assert.deepEqual(parseMaking(['ghost.json', 'hearts=2'], read), { name: 'Boo', rows: ['ww'], hearts: 2 });
 assert.deepEqual(parseMaking(['{"rows":', '["w"]}'], read), { rows: ['w'] });
 assert.deepEqual(parseMaking(['["w"]'], read), { rows: ['w'] });
+assert.deepEqual(parseGiving(['Big', 'Bo', 'ghost.json'], read), { name: 'Boo', rows: ['ww'], to: 'Big Bo' });
+assert.deepEqual(parseGiving(['Bo', '{"rows":', '["w"]}'], read), { rows: ['w'], to: 'Bo' });
+assert.throws(() => parseGiving(['ghost.json'], read), /who it is for/);
 assert.throws(() => parseMaking([], read), /needs a file/);
 assert.throws(() => parseMaking(['fish.txt', 'big'], read), /don't know "big"/);
 

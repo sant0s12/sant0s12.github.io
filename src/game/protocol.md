@@ -92,7 +92,8 @@ https://delossantos.ch/play-worlds.json has all four planets: where they are in 
 | `pilot` | `[planet, x, y, vx, vy, aim, hearts, kills, flags, shipX, shipHeight]`. Flags: 1 jetpack, 2 on the ground, 4 in the ship, 8 golden, 16 can't be hurt, 32 moves the creatures. Leave out the last one unless you do. |
 | `zap` | `[planet, x, y, angle, kind]`. Kinds: 0 normal (340 per second, 0.8 seconds), 1 strong (380, 0.9), 2 from a creature (130, 2.2), 3 bomb (230, 1.6, falls) |
 | `edit` | `[planet, index, block, changes, index, block, changes, …]`, up to 100 blocks. `block` is 0 for air, or 8 to 23 for the 16 colors. `changes` is how often this block changed so far, plus one. The higher number wins, then the higher block. |
-| `mobs` | `[planet, id, type, x, y, facing, hearts, …]` from the player who moves the creatures. Types: 0 hops, 1 crawls, 2 flies, 3 Guardian, 4 hunter, 5 made by a player |
+| `mobs` | `[planet, id, type, x, y, facing, hearts, …]` from the player who moves the creatures. Types: 0 hops, 1 crawls, 2 flies, 3 Guardian, 4 hunter, 5 a thing that moves, with its `id` |
+| `act` | `[id, rule, random]`. You set off the rule with this number (from 0) of a thing, or `-1` you hit it (`random` is the hearts), `-2` it broke, `-3` you took it away. `random` picks what it says. |
 | `mobend` | `[planet, id, type, x, y]`. It died. |
 
 ## Making things
@@ -103,13 +104,19 @@ Send these as `["make", {…}]`. Drawings are rows of letters: `.` is empty, k b
 | --- | --- |
 | `ship` | `"ship": {"name", "rows"}` |
 | `gadget` | `"gadget": {"name", "rows", "trail", "damage", "speed", …}` |
-| `summon` | `"id", "planet", "x", "y", "creature": {"name", "rows", "moves", "says", "hearts", "speed", "damage", "shoots"}`. `id` is a random whole number below a billion. |
+| `thing` | `"id", "planet", "x", "y", "thing": {…}`, see [how to make things](https://delossantos.ch/play-things.md). `id` is a random whole number below a billion, and `x`, `y` is the middle of its feet. `"look"` is how it looks now. `"old": true` with `"by"` tells a newcomer about it. |
+| `ask` | `"text"`, to an agent: please make this. Maybe with a `"thing"` to change. |
+| `gift` | `"gift": {"thing": {…}}`, or `"ship"` or `"gadget"`, to one player |
 | `signs` | `"fresh": true, "signs": [{"planet", "cell", "text"}]`. `cell` is the block it stands in. |
 | `banner` | `"text"`, large on everyone's screen |
 | `quest` | `"quest": {"title", "secret", "goals": [{"name", "place", "x", "y"}, {"name", "defeat"}]}`. `place` is a planet, or -1 for space. `null` instead of a quest ends it. |
 | `reached` | `"of"` whose quest, and `"goals"`, how many you reached |
 
 Use a gadget with `["use", [place, x, y, angle, target]]`, where `target` is the ID of who it should follow, or `""`.
+
+## Things
+
+Whoever sets off a rule (`touched`, `near`, `used`, `shot`, `hears`) sends `act`, and what it does to a player only happens to them. The player who moves the creatures sets off `every` and `after`, and those are for everybody close. If a rule makes a part, the same player sends it as a new `thing`. A signal sets off the rules of the other things, on the same device.
 
 ## Be a good guest
 

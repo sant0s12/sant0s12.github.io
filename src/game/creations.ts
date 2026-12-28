@@ -1,6 +1,6 @@
 /**
- * Things players make: ships, gadgets, creatures, signs and quests. They are
- * only drawings, numbers and short texts, never code. The same functions check
+ * Things players make: ships, gadgets, signs and quests. Things for planets are in
+ * things.ts. They are only drawings, numbers and short texts, never code. The same functions check
  * what we make ourselves and what others send, so everybody has the same limits.
  * No DOM and no network.
  */
@@ -15,15 +15,15 @@ export const COLOR_NAMES = 'k black, d dark gray, s silver, w white, r red, o or
 export const LETTERS = Object.keys(COLORS);
 
 type Data = Record<string, unknown>;
-const asData = (data: unknown): Data => {
+export const asData = (data: unknown): Data => {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) throw new Error('This needs to be an object, like {"name": "…"}.');
   return data as Data;
 };
-const onlyKnown = (data: Data, known: string[]) => {
+export const onlyKnown = (data: Data, known: string[]) => {
   const odd = Object.keys(data).find((key) => !known.includes(key));
   if (odd !== undefined) throw new Error(`I don't know "${cleanText(odd, 20)}". There are ${known.join(', ')}.`);
 };
-const words = (value: unknown, length: number) => cleanText(value, length);
+export const words = (value: unknown, length: number) => cleanText(value, length);
 
 /** Rows of color letters. A dot is empty. */
 export function checkPicture(data: unknown, width: number, height: number, least: number): string[] {
@@ -43,7 +43,7 @@ export function checkPicture(data: unknown, width: number, height: number, least
 
 export type Field = { name: string; min: number; max: number; start: number; about: string };
 
-function checkFields<T>(data: Data, fields: Field[]): T {
+export function checkFields<T>(data: Data, fields: Field[]): T {
   const result: Record<string, number> = {};
   for (const { name, min, max, start } of fields) {
     const value = data[name] ?? start;
@@ -117,53 +117,13 @@ export function checkGadget(input: unknown, wild = false): Gadget {
   return gadget;
 }
 
-// ── Creatures ───────────────────────────────────────────────────────────────
-
-export const CREATURE_SIZE = { width: 20, height: 20, least: 12 };
-export const CREATURE_BUDGET = 20;
-export const MOVES = ['hops', 'walks', 'flies', 'guards', 'stands'] as const;
-export type Moves = (typeof MOVES)[number];
-export const CREATURE_FIELDS: Field[] = [
-  { name: 'hearts', min: 1, max: 60, start: 5, about: 'Hits it survives' },
-  { name: 'speed', min: 1, max: 5, start: 2, about: 'How fast it is' },
-  { name: 'damage', min: 0, max: 2, start: 1, about: 'Hearts it takes. 0 is harmless.' },
-  { name: 'shoots', min: 0, max: 5, start: 0, about: 'Shots at once' },
-];
-type CreatureNumbers = Record<'hearts' | 'speed' | 'damage' | 'shoots', number>;
-export type Creature = CreatureNumbers & {
-  name: string;
-  rows: string[];
-  moves: Moves;
-  /** What it says to whoever comes close */
-  says: string;
-};
-
-export const creatureCost = ({ hearts, speed, damage, shoots, moves }: CreatureNumbers & { moves: Moves }) =>
-  round(hearts * 0.3 + (moves === 'stands' ? 0 : speed) + damage * 3 + shoots * 2.5 + (moves === 'flies' || moves === 'guards' ? 1 : 0));
-
-export function checkCreature(input: unknown, wild = false): Creature {
-  const data = asData(input);
-  onlyKnown(data, ['name', 'rows', 'moves', 'says', ...CREATURE_FIELDS.map(({ name }) => name)]);
-  const numbers = checkFields<CreatureNumbers>(data, CREATURE_FIELDS);
-  for (const whole of ['hearts', 'damage', 'shoots'] as const) numbers[whole] = Math.round(numbers[whole]);
-  const moves = MOVES.find((one) => one === (data.moves ?? 'hops'));
-  if (!moves) throw new Error(`"moves" is one of ${MOVES.join(', ')}.`);
-  const creature = {
-    name: words(data.name, 20) || 'Creature', moves, says: words(data.says ?? '', 80), ...numbers,
-    rows: checkPicture(data.rows, CREATURE_SIZE.width, CREATURE_SIZE.height, CREATURE_SIZE.least),
-  };
-  const cost = creatureCost(creature);
-  if (cost > CREATURE_BUDGET && !wild) throw tooExpensive(cost, CREATURE_BUDGET, 'Fewer hearts, less damage or less speed would help.');
-  return creature;
-}
-
 // ── Buildings, signs and quests ─────────────────────────────────────────────
 
 export const BUILD_SIZE = { width: 40, height: 24, least: 1 };
 export const SIGN_LENGTH = 80;
 export const BANNER_LENGTH = 60;
 
-/** `place` is the number of a planet, or -1 for space. Or a creature to defeat. */
+/** `place` is the number of a planet, or -1 for space. Or a thing to defeat. */
 export type Goal = { name: string; place: number; x: number; y: number } | { name: string; defeat: string };
 export type Quest = {
   title: string;
@@ -184,12 +144,12 @@ export function checkQuest(input: unknown, places: number): Quest {
     onlyKnown(goal, ['name', 'place', 'x', 'y', 'defeat']);
     if (goal.defeat !== undefined) {
       const defeat = words(goal.defeat, 20);
-      if (!defeat) throw new Error('"defeat" is the name of a creature.');
+      if (!defeat) throw new Error('"defeat" is the name of a thing.');
       return { name: words(goal.name, 60) || `Defeat ${defeat}`, defeat };
     }
     const { place, x, y } = goal;
     const isPlace = Number.isInteger(place) && (place as number) >= -1 && (place as number) < places;
-    if (!isPlace || !Number.isFinite(x) || !Number.isFinite(y)) throw new Error('A goal needs a "name", and "x" and "y" or a creature to "defeat".');
+    if (!isPlace || !Number.isFinite(x) || !Number.isFinite(y)) throw new Error('A goal needs a "name", and "x" and "y" or a thing to "defeat".');
     return { name: words(goal.name, 60) || 'Goal', place: place as number, x: Math.round(x as number), y: Math.round(y as number) };
   });
   return { title, secret: data.secret === true, goals };
@@ -203,14 +163,12 @@ export const MAX_SIGNS = 60;
 export type Made =
   | { kind: 'ship'; ship: ShipDesign }
   | { kind: 'gadget'; gadget: Gadget }
-  | { kind: 'summon'; id: number; planet: number; x: number; y: number; creature: Creature }
   | { kind: 'signs'; signs: Sign[]; fresh: boolean }
   | { kind: 'banner'; text: string }
   | { kind: 'quest'; quest: Quest | null }
   /** Reached this many goals of the quest of a player */
   | { kind: 'reached'; of: string; goals: number };
 
-const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const whole = (value: unknown, max: number): value is number => Number.isInteger(value) && (value as number) >= 0 && (value as number) < max;
 
 /** Anyone can send anything, so this checks everything again. */
@@ -222,9 +180,6 @@ export function parseMade(input: unknown, wild: boolean, places: number, cells: 
         return { kind: 'ship', ship: checkShip(data.ship) };
       case 'gadget':
         return { kind: 'gadget', gadget: checkGadget(data.gadget, wild) };
-      case 'summon':
-        if (!whole(data.id, 1e9) || !whole(data.planet, places) || !finite(data.x) || !finite(data.y)) return null;
-        return { kind: 'summon', id: data.id, planet: data.planet, x: data.x, y: data.y, creature: checkCreature(data.creature, wild) };
       case 'signs': {
         if (!Array.isArray(data.signs) || data.signs.length > MAX_SIGNS) return null;
         const signs = data.signs.map((sign: Data): Sign | null => {
@@ -294,22 +249,4 @@ export const GADGETS: Record<string, unknown>[] = [
   { name: 'Bouncy balls', rows: ['.mm.', 'mwmm', 'mmmm', '.mm.'], damage: 1, speed: 5, size: 2, count: 5, spread: 70, bounce: 5, life: 3, push: 0, reload: 6 },
   { name: 'Bridge maker', rows: ['ro', 'yg', 'bp'], damage: 0, speed: 3, size: 1, life: 1.5, push: 0, trail: 'm', reload: 1 },
   { name: 'Puffer', rows: ['..w..', '.www.', 'wwwww', '.www.', '..w..'], damage: 0, speed: 7, size: 6, push: 5, blast: 1, life: 0.8, reload: 1 },
-];
-
-export const CREATURES: Creature[] = [
-  {
-    name: 'Dragon', moves: 'guards', hearts: 25, speed: 2, damage: 1, shoots: 2, says: 'My treasure!',
-    rows: [
-      '...........l....', '.....g....lll...', '....ggg...lwkl..', '...ggggg..lllll.', '..gg.ggg..ll.rr.', '.gg...gg.lll....',
-      'l.....gllllll...', 'll...llllyyll...', '.ll.lllyyyyll...', '..lllllyyyyl....', '....lll.lll.....', '....l.l.l.l.....',
-    ],
-  },
-  {
-    name: 'Mushroom', moves: 'stands', hearts: 5, speed: 1, damage: 0, shoots: 0, says: 'Have you seen the relic?',
-    rows: ['...rrrr...', '.rrwwrrrr.', 'rrrwwrrwrr', 'rwrrrrrrrr', '.rrrrrrrr.', '...wwww...', '...kwkw...', '...wwww...', '...wwww...'],
-  },
-  {
-    name: 'Ghost', moves: 'flies', hearts: 4, speed: 3, damage: 1, shoots: 0, says: 'Boo!',
-    rows: ['..wwwww..', '.wwwwwww.', 'wwkwwkwww', 'wwkwwkwww', 'wwwwwwwww', 'wwwkkwwww', 'wwwwwwwww', 'wwwwwwwww', 'w.ww.ww.w'],
-  },
 ];

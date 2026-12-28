@@ -85,7 +85,15 @@ const pilot = (planet: number, x: number, y: number, hp = 5, aboard = false) => 
   assert.equal(referee.zap('a', { ...zap, kind: BOMB }, false, 400), 'throws too many bombs');
   assert.equal(referee.edit('a', 1, dig(30 * COLUMNS + 10), 400), null);
   assert.equal(referee.edit('a', 1, dig(30 * COLUMNS + 100), 400), 'changes blocks from where it is not');
-  assert.equal(referee.ship('a', state(x + 60, y), 1000), null, 'takes off');
+  assert.equal(referee.thing('a', 1, 400), null);
+  assert.equal(referee.thing('a', 2, 400), 'puts things on a planet where it is not');
+  assert.equal(referee.act('a', 1, false, 400), null);
+  assert.ok(referee.pilot('a', pilot(1, 700, 200), 450), 'no portal');
+  assert.equal(referee.act('a', 1, true, 460), null);
+  assert.equal(referee.pilot('a', pilot(1, 700, 200), 900), null, 'through a portal');
+  referee.pilot('a', pilot(1, 700, 200), 2950);
+  assert.ok(referee.pilot('a', pilot(1, 100, 200), 3200), 'only for a moment');
+  assert.equal(referee.ship('a', state(x + 60, y), 4000), null, 'takes off');
   referee.ship('c', state(x + 800, y), 0);
   assert.equal(referee.pilot('c', pilot(1, 50, 200, 5, true), 100), 'lands on a planet from far away');
 }

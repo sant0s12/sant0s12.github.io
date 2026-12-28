@@ -1,5 +1,6 @@
 /** `window.starfolly`: lets agents play with the same controls as people. See agent-guide.md. */
 import guide from './agent-guide.md?raw';
+import thingsGuide from './things-guide.md?raw';
 
 export type CoopState = 'none' | 'asked' | 'wants' | 'team';
 export type CoopAnswer = 'ask' | 'accept' | 'decline' | 'end';
@@ -33,7 +34,11 @@ type Host = {
   make: {
     ship(design: unknown): unknown;
     gadget(design: unknown): unknown;
-    summon(creature: unknown): unknown;
+    /** `dx` and `dy` are blocks from our feet, or null for right in front of us. */
+    thing(thing: unknown, dx: number | null, dy: number): object;
+    /** For another player, who decides whether to use it */
+    give(name: string, gift: unknown): string;
+    remove(name: string): void;
     build(rows: unknown, dx: number, dy: number): object;
     sign(text: string): void;
     announce(text: string): void;
@@ -96,7 +101,7 @@ export function exposeToAgents(host: Host) {
   };
 
   const api = {
-    help: () => guide,
+    help: () => `${guide}\n${thingsGuide}`,
     async join(name: string, { practice = false, wild = false } = {}) {
       if (host.playing()) {
         host.leave();
@@ -145,7 +150,9 @@ export function exposeToAgents(host: Host) {
     use: () => own(() => host.use()),
     ship: (design: unknown) => making(() => host.make.ship(design)),
     gadget: (design: unknown) => making(() => host.make.gadget(design)),
-    summon: (creature: unknown) => making(() => host.make.summon(creature)),
+    thing: (thing: unknown, { dx = null as number | null, dy = 0 } = {}) => making(() => host.make.thing(thing, dx, dy)),
+    give: (name: string, gift: unknown) => making(() => host.make.give(String(name ?? ''), gift)),
+    remove: (name: string) => making(() => host.make.remove(String(name ?? ''))),
     /** `dx` and `dy` are blocks from our feet. */
     build: (rows: unknown, { dx = 2, dy = 0 } = {}) => making(() => host.make.build(rows, dx, dy)),
     sign: (text: string) => making(() => host.make.sign(String(text ?? ''))),

@@ -72,7 +72,8 @@ type View = {
   ship?: Spot;
   relic?: (Spot & { name: string }) | null;
   lostCrystals?: (Spot & { amount: number }) | null;
-  creatures?: (Spot & { kind: string; hearts: number; by?: string; says?: string })[];
+  creatures?: (Spot & { kind: string; hearts: number })[];
+  things?: (Spot & { name: string; by: string; look: string; usable: boolean; says: string; does: string })[];
   signs?: (Spot & { text: string })[];
   blocks?: number;
   arena?: string;
@@ -151,7 +152,10 @@ export function describe(seen: object): string {
   const flying = (shot: Spot & { flying: number }) => `${at(shot)} flying to ${shot.flying}°`;
   lines.push(...list('Gadgets flying at you', view.gadgetsAtYou?.map((one) => `${quote(one.what)} ${flying(one)}`)));
   lines.push(...list('Bullets', view.bullets?.map(flying)), ...list('Shots at you', view.shots?.map(flying)));
-  lines.push(...list('Creatures', view.creatures?.map((one) => `${one.by ? quote(one.kind) : one.kind}, ${count(one.hearts, 'heart')}, ${at(one)}${one.by ? `, made by ${one.by}` : ''}${one.says ? `, says ${quote(one.says)}` : ''}`)));
+  lines.push(...list('Creatures', view.creatures?.map((one) => `${one.kind}, ${count(one.hearts, 'heart')}, ${at(one)}`)));
+  for (const one of view.things?.slice(0, 8) ?? []) {
+    lines.push(`Thing ${quote(one.name)}, ${at(one)}${one.by ? `, by ${one.by}` : ''}${one.look === 'start' ? '' : `, looks ${quote(one.look)}`}${one.says ? `, says ${quote(one.says)}` : ''}${one.usable ? ', USE IT WITH act' : ''}: ${one.does}`);
+  }
   lines.push(...list('Planets', view.planets?.map((one) => `${one.name} ${at(one)}${one.relicFound ? ' (relic found)' : ''}`)));
   lines.push(...list('Crates', view.crates?.slice(0, 5).map((one) => `${one.holds} ${at(one)}`)));
   if (view.relic) lines.push(`Relic: ${view.relic.name}, ${at(view.relic)}`);
@@ -178,6 +182,13 @@ export function parseMaking(args: string[], read: (file: string) => string): Rec
     data[name] = value !== '' && Number.isFinite(Number(value)) ? Number(value) : value;
   }
   return data;
+}
+
+/** `Bo trampoline.json`. The name can have spaces, and what it is starts at the first file or `{`. */
+export function parseGiving(args: string[], read: (file: string) => string): Record<string, unknown> {
+  const start = args.findIndex((arg, i) => i > 0 && (arg.trimStart().startsWith('{') || /\.\w+$/.test(arg)));
+  if (start < 0) throw new Error('Say who it is for and what it is, like: give Bo trampoline.json');
+  return { ...parseMaking(args.slice(start), read), to: args.slice(0, start).join(' ') };
 }
 
 /** Quotes what others write, so it can't pass as part of the game's own text. */
