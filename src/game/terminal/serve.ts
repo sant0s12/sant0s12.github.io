@@ -9,7 +9,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Starfolly, Held } from '../agent.ts';
 import { addressFile } from './home.ts';
-import { checkSteps, describe, parseGiving, parseMaking, parsePress, tellEvents, type Step } from './words.ts';
+import { checkSteps, describe, parseGiving, parseMaking, parsePress, parseTaking, tellEvents, type Step } from './words.ts';
 
 const { starfolly } = globalThis as unknown as { starfolly: Starfolly };
 
@@ -19,7 +19,7 @@ const ANSWERS = ['ask', 'accept', 'decline', 'end'] as const;
 const MAX_BODY = 100_000;
 
 const NOT_PLAYING = "You're not in the game. Use join first.";
-const NOTHING_TO_DO = 'Nothing to do here. Go to a thing that can be used, fly over a planet to land, or go back to your ship to take off.';
+const NOTHING_TO_DO = 'Nothing to do here. Go to a thing that can be used, to a planet to land, or to your ship to take off, for example with: goto ship';
 const NO_ROCKET = "You can't right now. Crates in space and the workshop have rockets.";
 const NO_SALE = "You can't buy that. You need to be at your ship and have enough crystals.";
 const NOT_SENT = "Couldn't send that. Chat only works online.";
@@ -35,7 +35,8 @@ const MAKE: Record<string, (data: Record<string, unknown>) => string> = {
     const { name } = starfolly.thing(thing, { dx: dx as number, dy: dy as number }) as { name: string };
     return `${name} is here.`;
   },
-  give: ({ to, ...gift }) => `You gave ${to} ${starfolly.give(to as string, gift)}. They see what it does, and can put it somewhere.`,
+  give: ({ to, ...gift }) => `You gave ${to} ${starfolly.give(to as string, gift)}. They can look at it and put it somewhere.`,
+  take: ({ name, dx, dy }) => starfolly.take(name as string, { dx: dx as number, dy: dy as number }),
   remove: ({ name }) => (starfolly.remove(name as string), 'It is gone.'),
   build({ rows, dx, dy }) {
     const { placed, skipped } = starfolly.build(rows, { dx: dx as number, dy: dy as number }) as { placed: number; skipped: number };
@@ -90,7 +91,13 @@ async function answer(action: string, input: unknown): Promise<object> {
       return { ok: true, view: starfolly.hold(controls, seconds) };
     }
     case 'act':
-      return result(starfolly.act(), NOTHING_TO_DO);
+      return result(starfolly.act(text('name')), NOTHING_TO_DO);
+    case 'goto': {
+      const { ok, text: did } = await starfolly.goto(data.x === undefined ? text('to') : data, waitTime(data.seconds, 60));
+      return { ok, did, events: starfolly.news(), view: starfolly.look() };
+    }
+    case 'inspect':
+      return { ok: true, thing: starfolly.inspect(text('name')) };
     case 'rocket':
       return result(starfolly.rocket(), NO_ROCKET);
     case 'buy':
@@ -105,7 +112,7 @@ async function answer(action: string, input: unknown): Promise<object> {
       starfolly.leave();
       return { ok: true };
     default:
-      return { ok: false, error: `There is no "${action}". There are look, wait, press, hold, act, rocket, buy, say, coop, use, ${Object.keys(MAKE).join(', ')} and leave.` };
+      return { ok: false, error: `There is no "${action}". There are look, wait, goto, press, hold, act, inspect, rocket, buy, say, coop, use, ${Object.keys(MAKE).join(', ')} and leave.` };
   }
 }
 
@@ -147,7 +154,7 @@ async function command({ args: [name, ...rest], cwd }: { args: string[]; cwd: st
   }
   if (!playing()) return NOT_PLAYING;
   if (Object.hasOwn(MAKE, name)) {
-    const data = name === 'remove' ? { name: rest.join(' ') } : name === 'give' ? parseGiving(rest, (file) => readFileSync(resolve(cwd, file), 'utf8')) : name === 'sign' || name === 'announce' ? { text: rest.join(' ') } : name === 'quest' && rest[0] === 'end' ? {} : parseMaking(rest, (file) => readFileSync(resolve(cwd, file), 'utf8'));
+    const data = name === 'take' ? parseTaking(rest) : name === 'remove' ? { name: rest.join(' ') } : name === 'give' ? parseGiving(rest, (file) => readFileSync(resolve(cwd, file), 'utf8')) : name === 'sign' || name === 'announce' ? { text: rest.join(' ') } : name === 'quest' && rest[0] === 'end' ? {} : parseMaking(rest, (file) => readFileSync(resolve(cwd, file), 'utf8'));
     return report(MAKE[name](data));
   }
   switch (name) {
@@ -165,7 +172,16 @@ async function command({ args: [name, ...rest], cwd }: { args: string[]; cwd: st
     case 'api':
       return address;
     case 'act':
-      return tried(starfolly.act(), 'Done.', NOTHING_TO_DO);
+      return tried(starfolly.act(rest.join(' ')), 'Done.', NOTHING_TO_DO);
+    case 'goto': {
+      const [x, y] = rest.map(Number);
+      const { text } = await starfolly.goto(rest.length === 2 && Number.isFinite(x) && Number.isFinite(y) ? { x, y } : rest.join(' '));
+      return report(text);
+    }
+    case 'inspect': {
+      const { name: found, by, does, made } = starfolly.inspect(rest.join(' ')) as { name: string; by: string; does: string; made: object };
+      return `${found}${by ? ` by ${by}` : ''}: ${does}\n${JSON.stringify(made)}`;
+    }
     case 'rocket':
       return tried(starfolly.rocket(), 'Launched.', NO_ROCKET);
     case 'buy':

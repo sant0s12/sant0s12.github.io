@@ -9,7 +9,7 @@ import type { Lamp } from './ground-art.ts';
 import { COLUMNS, CUSTOM, ROWS, TILE, deltaX, isBlocked, wrapX, zapHits, type Mob, type Pilot, type RemoteMob, type World, type Zap } from './planets.ts';
 import { play } from './sound.ts';
 import {
-  START, boxOf, checkThing, describeThing, frameOf, lookOf, makeMover, pushOut, shortThing, stepMover, triggerOf,
+  START, boxOf, checkThing, frameOf, lookOf, makeMover, pushOut, stepMover, triggerOf,
   type Rule, type Thing, type ThingMade,
 } from './things.ts';
 
@@ -152,9 +152,9 @@ export class ThingWorld {
     if (thing.moves !== 'stays' && here.filter(({ mob }) => mob).length >= MOST_MOVERS) throw new Error(`There are already ${MOST_MOVERS} moving things on this planet. Remove one first.`);
   }
 
-  #create(thing: Thing, planet: number, x: number, y: number) {
+  #create(thing: Thing, planet: number, x: number, y: number, by = this.#host.selfName()) {
     const id = Math.floor(Math.random() * 1e9);
-    const made = { kind: 'thing' as const, id, planet, x: Math.round(wrapX(x)), y: Math.round(y), look: START, by: this.#host.selfName(), old: false, thing };
+    const made = { kind: 'thing' as const, id, planet, x: Math.round(wrapX(x)), y: Math.round(y), look: START, by, old: false, thing };
     const placed = this.add(made, this.#host.selfId())!;
     this.#host.sendThing(made);
     this.#setOff(placed, 'placed');
@@ -279,7 +279,7 @@ export class ThingWorld {
         const [dx, dy] = rule.at ?? [0, -1];
         try {
           this.#checkRoom(one.planet, part);
-          this.#create(part, one.planet, one.x + dx * TILE, one.y + dy * TILE);
+          this.#create(part, one.planet, one.x + dx * TILE, one.y + dy * TILE, one.by || undefined);
         } catch {
           // Too full for more
         }
@@ -344,8 +344,9 @@ export class ThingWorld {
   }
 
   /** The closest one with something to use */
-  usable(at: Spot, planet: number): Placed | null {
+  usable(at: Spot, planet: number, name = ''): Placed | null {
     const [best] = this.#visible(planet)
+      .filter(({ thing }) => !name || thing.name.toLowerCase() === name.trim().toLowerCase())
       .filter(({ thing, look }) => thing.rules.some((rule) => rule.when === 'used' && (!rule.if || rule.if === look)))
       .map((one) => {
         const { width, height } = boxOf(one.thing, one.look);
@@ -505,11 +506,19 @@ export class ThingWorld {
     putPicture(pen, turned, x, y - (rows.length * size) / 2, 0, Math.max(rows.length, rows[0].length) * size);
   }
 
-  /** For agents. With everything it's made of if `all`. */
+  boxes(planet: number) {
+    return this.#visible(planet).map((one) => ({ id: one.id, name: one.thing.name, solid: lookOf(one.thing, one.look).solid, x: one.x, y: one.y, ...boxOf(one.thing, one.look) }));
+  }
+  /** What makes such parts, when somebody's game made one */
+  makerOf(part: { planet: number; by: string; thing: Thing }): Placed | undefined {
+    return part.thing.life ? this.on(part.planet).find(({ by, thing }) => by === part.by && Object.values(thing.parts).some(({ name }) => name === part.thing.name)) : undefined;
+  }
+
+  /** For agents: what people see, too. What it will do is for them to find out. */
   view(planet: number, usable: Placed | null) {
     return this.#visible(planet).map((one) => ({
       id: one.id, name: one.thing.name, by: one.by, x: Math.round(one.x), y: Math.round(one.y), middle: one.y - boxOf(one.thing, one.look).height / 2,
-      look: one.look, hearts: one.hearts, misses: this.#misses(one) ?? '', usable: one === usable, says: one.saidFor > 0 ? one.said : '', does: describeThing(one.thing).join(' '), thing: shortThing(one.thing),
+      solid: lookOf(one.thing, one.look).solid, look: one.look, hearts: one.hearts, misses: this.#misses(one) ?? '', usable: one === usable, says: one.saidFor > 0 ? one.said : '', rows: lookOf(one.thing, one.look).frames[0],
     }));
   }
 

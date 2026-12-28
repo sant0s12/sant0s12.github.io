@@ -31,6 +31,7 @@ All of these are optional.
 | `speed` | 1 to 5 |
 | `size` | 1 to 4, how many times bigger than drawn |
 | `glow` | `true` lights up caves |
+| `secret` | `true` for riddles: others can't look up the rules, or copy it |
 | `hearts` | 1 to 60. Everything can be shot to pieces. |
 | `life` | Seconds until it's gone by itself, up to 600. 0 stays, also after the player leaves. |
 | `looks` | More drawings to change to, like `{"open": ["…"]}`, or `{"open": {"rows": ["…"], "solid": false}}`. Up to 6. The normal one is called `start`. |

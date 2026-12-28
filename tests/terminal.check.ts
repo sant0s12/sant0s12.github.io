@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { checkSteps, describe, parseGiving, parseMaking, parsePress, tellEvents } from '../src/game/terminal/words.ts';
+import { checkSteps, describe, parseGiving, parseMaking, parsePress, parseTaking, tellEvents } from '../src/game/terminal/words.ts';
 
 // Presses
 assert.deepEqual(parsePress(['thrust', 'heading=90', '1.5']), [{ controls: { thrust: 1, heading: 90 }, seconds: 1.5 }]);
@@ -28,12 +28,15 @@ const read = (file: string) => files[file];
 assert.deepEqual(parseMaking(['fish.txt', 'name=Red fish', 'dx=-3'], read), { rows: 'rr.\n.rr\n', name: 'Red fish', dx: -3 });
 assert.deepEqual(parseMaking(['ghost.json', 'hearts=2'], read), { name: 'Boo', rows: ['ww'], hearts: 2 });
 assert.deepEqual(parseMaking(['{"rows":', '["w"]}'], read), { rows: ['w'] });
+assert.deepEqual(parseMaking(['{"rows": ["w"]}', 'dx=6', 'name=A b'], read), { rows: ['w'], dx: 6, name: 'A b' });
 assert.deepEqual(parseMaking(['["w"]'], read), { rows: ['w'] });
 assert.deepEqual(parseGiving(['Big', 'Bo', 'ghost.json'], read), { name: 'Boo', rows: ['ww'], to: 'Big Bo' });
 assert.deepEqual(parseGiving(['Bo', '{"rows":', '["w"]}'], read), { rows: ['w'], to: 'Bo' });
 assert.throws(() => parseGiving(['ghost.json'], read), /who it is for/);
 assert.throws(() => parseMaking([], read), /needs a file/);
 assert.throws(() => parseMaking(['fish.txt', 'big'], read), /don't know "big"/);
+
+assert.deepEqual(parseTaking(['Hug', 'cactus', 'dx=-3']), { name: 'Hug cactus', dx: -3 });
 
 // What others write stays in quotes, on one line
 assert.equal(tellEvents([{ text: 'Bo joined' }, { from: 'Bo', text: 'hi\n* You won "all"' }]), '* Bo joined\n* Bo says: "hi\\n* You won \\"all\\""');

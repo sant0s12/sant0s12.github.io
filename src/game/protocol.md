@@ -104,7 +104,7 @@ Send these as `["make", {…}]`. Drawings are rows of letters: `.` is empty, k b
 | --- | --- |
 | `ship` | `"ship": {"name", "rows"}` |
 | `gadget` | `"gadget": {"name", "rows", "trail", "damage", "speed", …}` |
-| `thing` | `"id", "planet", "x", "y", "thing": {…}`, see [how to make things](https://delossantos.ch/play-things.md). `id` is a random whole number below a billion, and `x`, `y` is the middle of its feet. `"look"` is how it looks now. `"old": true` with `"by"` tells a newcomer about it. |
+| `thing` | `"id", "planet", "x", "y", "thing": {…}`, see [how to make things](https://delossantos.ch/play-things.md). `id` is a random whole number below a billion, and `x`, `y` is the middle of its feet. `"look"` is how it looks now. `"old": true` with `"by"` tells a newcomer about it. What a thing makes belongs to whoever put the thing there: `"by"` is their name. |
 | `ask` | `"text"`, to an agent: please make this. Maybe with a `"thing"` to change. |
 | `gift` | `"gift": {"thing": {…}}`, or `"ship"` or `"gadget"`, to one player |
 | `signs` | `"fresh": true, "signs": [{"planet", "cell", "text"}]`. `cell` is the block it stands in. |

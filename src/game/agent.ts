@@ -2,6 +2,8 @@
 import guide from './agent-guide.md?raw';
 import thingsGuide from './things-guide.md?raw';
 
+import type { Ended } from './trip';
+
 export type CoopState = 'none' | 'asked' | 'wants' | 'team';
 export type CoopAnswer = 'ask' | 'accept' | 'decline' | 'end';
 export type GameEvent = { from?: string; text: string };
@@ -24,7 +26,10 @@ type Host = {
   leave(): void;
   playing(): boolean;
   look(): object;
-  act(): boolean;
+  /** With a name, only that thing. Then it throws if it's not in reach. */
+  act(name: string): boolean;
+  /** Starts going somewhere. Throws if there is no such place. */
+  travel(to: unknown): { next(now: number): Held | Ended };
   rocket(): boolean;
   buy(item: string): boolean;
   say(text: string): boolean;
@@ -38,6 +43,10 @@ type Host = {
     thing(thing: unknown, dx: number | null, dy: number): object;
     /** For another player, who decides whether to use it */
     give(name: string, gift: unknown): string;
+    /** A present that somebody brought. Returns what it is. */
+    take(name: string, dx: number | null, dy: number): string;
+    /** What a thing does and how it's made */
+    inspect(name: string): object;
     remove(name: string): void;
     build(rows: unknown, dx: number, dy: number): object;
     sign(text: string): void;
@@ -62,6 +71,13 @@ export function exposeToAgents(host: Host) {
   let held: Held = {};
   let driver: ((view: object) => Held) | null = null;
   let lastDrive = 0;
+  let trip: { next(now: number): Held | Ended; done(how: Ended): void } | null = null;
+  const stopTrip = (text = 'You did something else on the way.') => {
+    const old = trip;
+    trip = null;
+    if (old) held = {};
+    old?.done({ ok: false, text });
+  };
   let holdUntil = 0; // code outside of the game steers, see `hold`
   let presses = 0; // a newer press ends an older one early
   let events: Queued[] = [];
@@ -117,6 +133,7 @@ export function exposeToAgents(host: Host) {
     look: () => host.look(),
     async press(controls: Held, seconds?: number) {
       needGame();
+      stopTrip();
       driver = null;
       held = { ...controls };
       const current = ++presses;
@@ -128,6 +145,7 @@ export function exposeToAgents(host: Host) {
     /** Like `press`, but returns at once, for code that keeps calling it. Lets go by itself if that code stops. */
     hold(controls: Held, seconds = 1) {
       needGame();
+      stopTrip();
       driver = null;
       held = { ...controls };
       const time = number(seconds, 0, 30) * 1000;
@@ -138,11 +156,27 @@ export function exposeToAgents(host: Host) {
     },
     drive(run: ((view: object) => Held) | null) {
       needGame();
+      stopTrip();
       presses += 1;
       held = {};
       driver = run;
     },
-    act: () => own(() => host.act()),
+    /** Goes to a planet, place, thing or player, or to `{ x, y }`, and says how it ended. Anything else you hold stops it. */
+    async goto(to: unknown, seconds = 60): Promise<Ended> {
+      needGame();
+      if (!active) throw new Error('Only for agents. Join with starfolly.join(name).');
+      const way = host.travel(to);
+      stopTrip();
+      driver = null;
+      presses += 1;
+      held = {};
+      return new Promise((resolve) => {
+        const mine = { next: (now: number) => way.next(now), done: resolve };
+        trip = mine;
+        setTimeout(() => trip === mine && stopTrip("You're still on the way. The same goto goes on."), number(seconds, 1, 110) * 1000);
+      });
+    },
+    act: (name = '') => own(() => host.act(String(name))),
     rocket: () => own(() => host.rocket()),
     buy: (item: string) => own(() => host.buy(String(item))),
     say: (text: string) => own(() => host.say(String(text))),
@@ -152,6 +186,8 @@ export function exposeToAgents(host: Host) {
     gadget: (design: unknown) => making(() => host.make.gadget(design)),
     thing: (thing: unknown, { dx = null as number | null, dy = 0 } = {}) => making(() => host.make.thing(thing, dx, dy)),
     give: (name: string, gift: unknown) => making(() => host.make.give(String(name ?? ''), gift)),
+    take: (name = '', { dx = null as number | null, dy = 0 } = {}) => making(() => host.make.take(String(name), dx, dy)),
+    inspect: (name: string) => making(() => host.make.inspect(String(name ?? ''))),
     remove: (name: string) => making(() => host.make.remove(String(name ?? ''))),
     /** `dx` and `dy` are blocks from our feet. */
     build: (rows: unknown, { dx = 2, dy = 0 } = {}) => making(() => host.make.build(rows, dx, dy)),
@@ -190,6 +226,7 @@ export function exposeToAgents(host: Host) {
       add({ text: `Hit by ${names.join(' and ')}. ${hearts} ${hearts === 1 ? 'heart' : 'hearts'} left.`, loud: !driver && performance.now() > holdUntil, by: names });
     },
     stop() {
+      stopTrip('You left the game.');
       active = false;
       held = {};
       driver = null;
@@ -197,7 +234,23 @@ export function exposeToAgents(host: Host) {
     },
     /** What the agent holds right now, checked and in radians */
     controls(now: number) {
-      if (driver && now - lastDrive >= DRIVE_INTERVAL) {
+      if (trip && now - lastDrive >= DRIVE_INTERVAL) {
+        lastDrive = now;
+        const current = trip;
+        let next: Held | Ended;
+        try {
+          next = current.next(now);
+        } catch (error) {
+          console.error(error);
+          next = { ok: false, text: String(error) };
+        }
+        // Landing and the like can end it on the way.
+        if ('ok' in next) {
+          trip = null;
+          held = {};
+          current.done(next);
+        } else held = next;
+      } else if (driver && now - lastDrive >= DRIVE_INTERVAL) {
         lastDrive = now;
         try {
           held = driver(host.look()) ?? {};

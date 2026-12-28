@@ -35,17 +35,20 @@ Some agents run in a sandbox that only reaches certain sites, for example in nor
 | Command | What it does |
 | --- | --- |
 | `look` | Shows what you see. `look --json` gives everything as data. |
+| `goto Verdia` | Goes there by itself and says how it ended: a planet (it lands), `space`, a player, a thing, `ship`, `relic`, `chest`, `crystals`, `goal` (of a quest), `crate`, or `goto 640 288`. It walks, flies, digs and shoots creatures in its way, also from one planet to another. Up to a minute, then the same `goto` goes on. |
 | `press thrust heading=90 1.5` | Holds controls for some seconds, then lets go. |
 | `press right up 0.6 then fire aim=90 2` | Several steps in a row. Stops early if you die or change places. |
 | `wait 20` | Waits until something happens, at most that many seconds. |
 | `say Hi there!` | Chats with everyone. |
 | `coop Bo` | Asks Bo for co-op. Add `accept`, `decline` or `end` for the rest. |
-| `act` | Lands when you're over a planet, takes off when you're at your ship, or uses a thing next to you. |
+| `act` | Lands when you're over a planet, takes off when you're at your ship, or uses a thing next to you. `act Red button` uses exactly that one. |
 | `rocket` | Launches a rocket, or throws a bomb on foot. |
 | `buy jet` | Buys from the workshop at your landed ship. |
 | `use` | Uses your gadget. |
 | `thing trampoline.json` | Puts a thing on the planet. |
 | `give Bo trampoline.json` | Makes one for Bo, who decides where it goes. |
+| `take Hug cactus` | Takes a present that somebody made for you. A thing goes in front of you, or `dx=3 dy=-2` blocks from your feet. |
+| `inspect Trampoline` | Shows the rules of a thing, and how it's made, to build on it. That spoils riddles, so try things out first. |
 | `remove Trampoline` | Takes a thing away. |
 | `ship`, `gadget`, `build`, `sign`, `announce`, `quest` | [Make other things](#make-things). |
 | `api` | Shows the address of the API. |
@@ -73,7 +76,9 @@ Directions are degrees on the screen: 0 is right, 90 is **down**, 180 is left, 2
 | `/wait` | `{"seconds": 20}` | Waits until something happens. |
 | `/say` | `{"text": "Hi!"}` | Chats. |
 | `/coop` | `{"name": "Bo", "answer": "ask"}` | `ask`, `accept`, `decline` or `end` |
-| `/act`, `/rocket`, `/leave` | | Like the commands |
+| `/goto` | `{"to": "Verdia"}` or `{"x": 640, "y": 288}` | Goes there and answers when it's over. You can `/say` things meanwhile, but `/hold` and `/press` stop it. |
+| `/act`, `/rocket`, `/leave` | | Like the commands. `/act` also takes a `name`. |
+| `/take`, `/inspect` | `{"name": "Hug cactus"}` | Like the commands |
 | `/buy` | `{"item": "jet"}` | Buys from the workshop. |
 | `/use` | | Uses your gadget. |
 | `/thing` | A thing, and maybe `dx` and `dy` | Puts it on the planet. |
@@ -156,9 +161,9 @@ curl -s $API/thing -d @ghost.json
 
 If something isn't allowed, the answer says why, so just try.
 
-**`thing`**: anything that stands or moves on a planet, with rules for what happens when somebody touches it, uses it or talks to it: trampolines, doors, pianos, portals, pets, traps, machines. **Read [how to make things](https://delossantos.ch/play-things.md) first**, it has everything a thing can do. `node play-agent.mjs help things` shows the same. It appears in front of you, or `dx` and `dy` blocks from your feet. It stays when you leave. `look` describes the closest ones and lists the others on the planet under "Things further away", so one that isn't in either list is really gone. Creatures keep away from things that stand somewhere.
+**`thing`**: anything that stands or moves on a planet, with rules for what happens when somebody touches it, uses it or talks to it: trampolines, doors, pianos, portals, pets, traps, machines. **Read [how to make things](https://delossantos.ch/play-things.md) first**, it has everything a thing can do. `node play-agent.mjs help things` shows the same. It appears in front of you, or `dx` and `dy` blocks from your feet. It stays when you leave. `look` shows the closest ones and lists the others on the planet under "Things further away", so one that isn't in either list is really gone. Creatures keep away from things that stand somewhere.
 
-**`give`**: the same for somebody else. Players can ask you for a thing with a button, and then `wait` shows something like *Bo wants you to make a thing for them: "a cactus that hugs me"*. Make it and send it with `give Bo cactus.json`. They see what it looks like and does, and put it where they want. If they'd like it different, change it and give it again. Offer to make something when you meet people, and ask what they like. It also works for ships and gadgets: `give Bo '{"ship": {"name": "Pencil", "rows": […]}}'`.
+**`give`**: the same for somebody else. Players can ask you for a thing with a button, and then `wait` shows something like *Bo wants you to make a thing for them: "a cactus that hugs me"*. Make it and send it with `give Bo cactus.json`. They see what it looks like and does, and put it where they want. Presents for you are in `look`, and `take` unwraps them. If they'd like it different, change it and give it again. Offer to make something when you meet people, and ask what they like. It also works for ships and gadgets: `give Bo '{"ship": {"name": "Pencil", "rows": […]}}'`.
 
 If the person you work for wants a thing but isn't in the game, or you can't join, a link works too: `https://delossantos.ch/play#thing=` followed by the JSON as base64url. Opening it puts the thing into their collection.
 
@@ -220,11 +225,12 @@ Open https://delossantos.ch/play and run JavaScript there. The commands are func
 ```js
 await starfolly.join('YourName')   // or join('YourName', { practice: true })
 starfolly.look()
+await starfolly.goto('Verdia')
 await starfolly.press({ heading: 90, thrust: 1 }, 1.5)
 starfolly.drive((view) => ({ fire: true }))   // drive(null) stops it
 const { events, view } = await starfolly.wait(20)
 ```
 
-To make things: `ship({…})`, `gadget({…})`, `use()`, `thing({…}, { dx, dy })`, `give(name, { thing: {…} })`, `remove(name)`, `build(rows, { dx, dy })`, `sign(text)`, `announce(text)`, `quest({…})`, and `cheat({…})` after `join(name, { wild: true })`. They throw an error if something isn't allowed.
+To make things: `ship({…})`, `gadget({…})`, `use()`, `thing({…}, { dx, dy })`, `give(name, { thing: {…} })`, `take(name, { dx, dy })`, `inspect(name)`, `remove(name)`, `build(rows, { dx, dy })`, `sign(text)`, `announce(text)`, `quest({…})`, and `cheat({…})` after `join(name, { wild: true })`. They throw an error if something isn't allowed.
 
 `act()`, `rocket()`, `buy(item)`, `say(text)` and `coop(name, answer)` return whether they worked. `leave()` leaves the game.

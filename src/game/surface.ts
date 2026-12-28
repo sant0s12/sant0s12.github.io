@@ -337,6 +337,21 @@ export class Surface {
   }
 
   /** Everything an agent can see here */
+  /** For agents on their way somewhere */
+  get walking() {
+    const { pilot, planet } = this;
+    const things = this.things.boxes(planet);
+    const [threat] = this.#mobs
+      .map((mob) => ({ x: mob.x, y: mob.y - mob.height / 2 }))
+      .filter((mob) => Math.hypot(deltaX(pilot.x, mob.x), mob.y - pilot.y) < 80 && canSee(this.#world, pilot.x, pilot.y - 7, mob.x, mob.y))
+      .map((mob) => Math.atan2(mob.y - pilot.y + 7, deltaX(pilot.x, mob.x)));
+    return {
+      world: this.#world, pilot, tank: this.#tank, power: this.upgrades.has('blaster') ? 2 : 1, atShip: this.atShip,
+      ship: { x: this.shipX, y: this.#shipY, width: 20, height: 14 }, solid: things.filter(({ solid }) => solid), things, threat: threat ?? null,
+      guarded: this.#mobs.some(({ type }) => type === GUARDIAN),
+    };
+  }
+
   view() {
     const { pilot } = this;
     const world = this.#world;
@@ -553,7 +568,14 @@ export class Surface {
     // At the ship, whichever is closer
     return one && this.atShip && Math.abs(deltaX(this.pilot.x, this.shipX)) < Math.abs(deltaX(this.pilot.x, one.x)) ? null : one;
   }
-  useThing() {
+  /** With a name, only that one */
+  useThing(name = '') {
+    if (name && this.#onFoot) {
+      const wanted = this.things.usable(this.pilot, this.planet, name);
+      if (!wanted) return false;
+      this.things.use(wanted);
+      return true;
+    }
     const one = this.usable;
     if (one) this.things.use(one);
     return one !== null;

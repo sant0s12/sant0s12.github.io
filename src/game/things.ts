@@ -66,6 +66,8 @@ export type Thing = {
   name: string;
   looks: Record<string, Look>;
   moves: Moves;
+  /** Others can't look up what it does. */
+  secret: boolean;
   glow: boolean;
   size: number;
   hearts: number;
@@ -197,7 +199,7 @@ function checkLook(input: unknown, solid: boolean): Look {
 /** Checks a thing, whoever it's from, and fills in what's missing. Also takes what it returned before. */
 export function checkThing(input: unknown, wild = false, isPart = false): Thing {
   const data = asData(input);
-  onlyKnown(data, ['name', 'rows', 'looks', 'solid', 'moves', 'glow', 'life', 'rules', 'parts', ...THING_FIELDS.map(({ name }) => name)]);
+  onlyKnown(data, ['name', 'rows', 'looks', 'solid', 'moves', 'glow', 'secret', 'life', 'rules', 'parts', ...THING_FIELDS.map(({ name }) => name)]);
   if (isPart && Object.keys(asData(data.parts ?? {})).length) throw new Error('Parts have no "parts" of their own.');
   const solid = data.solid === true;
   const looks: Record<string, Look> = {};
@@ -224,7 +226,7 @@ export function checkThing(input: unknown, wild = false, isPart = false): Thing 
   const rules = data.rules ?? [];
   if (!Array.isArray(rules) || rules.length > MAX_RULES) throw new Error(`"rules" is a list of up to ${MAX_RULES}, like [{"when": "touched", "say": "Hi!"}].`);
   const thing: Thing = {
-    name: words(data.name, 20) || 'Thing', looks, moves, glow: data.glow === true,
+    name: words(data.name, 20) || 'Thing', looks, moves, glow: data.glow === true, secret: data.secret === true,
     size: Math.round(numbers.size), hearts: Math.round(numbers.hearts), speed: numbers.speed, life: isPart && !life ? 20 : life,
     rules: rules.map((rule) => checkRule(rule, Object.keys(looks), Object.keys(parts), wild)), parts,
   };
@@ -234,7 +236,7 @@ export function checkThing(input: unknown, wild = false, isPart = false): Thing 
 
 /** Without what everything has anyway, the way people and agents write it */
 export function shortThing(thing: Thing, isPart = false): Data {
-  const { looks, parts, rules, moves, glow, life, name, ...numbers } = thing;
+  const { looks, parts, rules, moves, glow, secret, life, name, ...numbers } = thing;
   const start = looks[START];
   const drawing = ({ frames }: Look) => (frames.length > 1 ? frames : frames[0]);
   const others = Object.entries(looks).filter(([key]) => key !== START);
@@ -242,7 +244,7 @@ export function shortThing(thing: Thing, isPart = false): Data {
     name, rows: drawing(start),
     ...(start.solid ? { solid: true } : {}),
     ...(others.length ? { looks: Object.fromEntries(others.map(([key, look]) => [key, look.solid === start.solid ? drawing(look) : { rows: drawing(look), solid: look.solid }])) } : {}),
-    ...(moves === 'stays' ? {} : { moves }), ...(glow ? { glow } : {}), ...(life && !(isPart && life === 20) ? { life } : {}),
+    ...(moves === 'stays' ? {} : { moves }), ...(glow ? { glow } : {}), ...(secret ? { secret } : {}), ...(life && !(isPart && life === 20) ? { life } : {}),
     ...Object.fromEntries(THING_FIELDS.filter(({ name: field, start: usual }) => numbers[field as 'size'] !== usual).map(({ name: field }) => [field, numbers[field as 'size']])),
     ...(rules.length ? { rules: rules.map((rule) => (rule.say?.length === 1 ? { ...rule, say: rule.say[0] } : rule)) } : {}),
     ...(Object.keys(parts).length ? { parts: Object.fromEntries(Object.entries(parts).map(([key, part]) => [key, shortThing(part, true)])) } : {}),
@@ -386,7 +388,7 @@ const MOVING: Record<Moves, string> = {
 export function describeThing(thing: Thing): string[] {
   const { moves, looks, life, rules } = thing;
   const basics = `${MOVING[moves]}${looks[START].solid ? ', and you can stand on it' : ''}${life ? `. It's gone after ${life} seconds` : ''}.`;
-  return [basics, ...rules.map(describeRule)];
+  return [basics, ...(thing.secret ? ['Its maker keeps the rest a secret.'] : rules.map(describeRule))];
 }
 
 // ── In the world ────────────────────────────────────────────────────────────

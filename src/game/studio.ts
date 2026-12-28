@@ -375,7 +375,7 @@ export class Studio {
       ...card,
       ...(here.length
         ? [make('details', {}, make('summary', {}, `On this planet: ${here.length}`), ...here.map(({ id, thing: one, by }) =>
-            make('div', { className: 'here' }, make('span', {}, `${one.name}${by ? ` by ${by}` : ''}`), press('Copy', () => (this.keep({ thing: one }), this.#show())), press('Remove', () => (removeThing(id), scroll())))))]
+            make('div', { className: 'here' }, make('span', {}, `${one.name}${by ? ` by ${by}` : ''}`), ...(one.secret ? [] : [press('Copy', () => (this.keep({ thing: one }), this.#show()))]), press('Remove', () => (removeThing(id), scroll())))))]
         : []),
       make('label', { className: 'check' }, sound, ' Sound'),
     ];
@@ -453,7 +453,7 @@ export class Studio {
     const name = make('input', { maxLength: 20, value: String(data.name ?? ''), autocomplete: 'off', oninput: () => apply((copy) => (copy.name = name.value)) });
     const moves = make('select', { onchange: () => apply((copy) => (copy.moves = moves.value)) }, ...MOVES.map((move) => make('option', { value: move, textContent: move })));
     moves.value = full.moves;
-    const check = (key: 'solid' | 'glow', label: string, checked: boolean) => {
+    const check = (key: 'solid' | 'glow' | 'secret', label: string, checked: boolean) => {
       const input = make('input', { type: 'checkbox', checked, onchange: () => apply((copy) => (copy[key] = input.checked)) });
       return make('label', { className: 'check' }, input, ` ${label}`);
     };
@@ -524,7 +524,7 @@ export class Studio {
       make('div', { className: 'line' }, which, more, step),
       canvas, palette(),
       field('name', 'Name', name), field('moves', 'It', moves),
-      check('solid', 'You can stand on it', full.looks[START].solid), check('glow', 'It glows', full.glow),
+      check('solid', 'You can stand on it', full.looks[START].solid), check('glow', 'It glows', full.glow), check('secret', 'Keep secret what it does', full.secret),
       ...THING_FIELDS.map(slider),
       make('div', { className: 'rules' }, ...rules),
       make('div', { className: 'line' }, 'When ', when, whenValue), make('div', { className: 'line' }, 'then ', act, actValue), add,

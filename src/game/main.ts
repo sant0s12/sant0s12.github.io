@@ -8,7 +8,8 @@ import { Studio } from './studio';
 import { allowSound } from './sound';
 import { GiftCard } from './gift-card';
 import { REMOVED } from './thing-world';
-import { checkGift, nameOfGift, parseThingMade, readGift, shortThing, type Thing } from './things';
+import { Trip, type Goal } from './trip';
+import { checkGift, describeThing, nameOfGift, parseThingMade, readGift, shortThing, type Gift, type Thing } from './things';
 import { Coach } from './coach';
 import { Referee } from './referee';
 import { degrees, exposeToAgents, type CoopAnswer, type CoopState } from './agent';
@@ -272,6 +273,7 @@ async function start(online: boolean, name = nameInput.value, anythingGoes = fal
   if (!agent.active) localStorage.setItem('play-name', cleanText(name, 20));
   selfId = 'me';
   startedAt = performance.now();
+  presents = [];
   ship = spawnShip();
   surface.reset();
   practising = !online;
@@ -396,7 +398,7 @@ async function start(online: boolean, name = nameInput.value, anythingGoes = fal
         player.seen = performance.now();
       },
       zap(id, zap) {
-        if (!active() || !players.has(id) || !fair(id, referee.zap(id, zap, surface.isLeader(id) || surface.things.get(zap.mob ?? -1) !== undefined, performance.now()))) return;
+        if (!active() || !players.has(id) || !fair(id, referee.zap(id, zap, surface.planet !== players.get(id)!.pilot?.planet || !surface.active || surface.isLeader(id) || surface.things.get(zap.mob ?? -1) !== undefined, performance.now()))) return;
         surface.zap(id, zap);
       },
       edits(id, planet, edits) {
@@ -415,8 +417,9 @@ async function start(online: boolean, name = nameInput.value, anythingGoes = fal
           if (things.isGone(made.id)) return things.remind(made.id, id);
           if (!old && !fair(id, referee.thing(id, made.planet, now))) return;
           // Whoever brought it before can still be here.
-          const by = old ? made.by : nameOf(id);
-          const placed = things.add({ ...made, by }, by === nameOf(id) ? id : '');
+          const maker = old ? undefined : things.makerOf(made);
+          const by = old ? made.by : (maker?.by ?? nameOf(id));
+          const placed = things.add({ ...made, by }, by === nameOf(id) ? id : (maker?.owner ?? ''));
           if (placed && !old && !made.thing.life && made.planet === surface.planet && !making.isHidden(id)) addLine(`${by} made ${made.thing.name}`);
         } else if (made.kind === 'ask') {
           if (agent.active) agent.tell({ text: `${nameOf(id)} wants you to make a thing for them: ${JSON.stringify(made.text)}.${made.thing ? ` It should be a new version of ${JSON.stringify(shortThing(made.thing))}` : ''} Answer with: give ${JSON.stringify(nameOf(id))} thing.json` });
@@ -424,7 +427,10 @@ async function start(online: boolean, name = nameInput.value, anythingGoes = fal
           if (making.isHidden(id)) return;
           addLine(`${nameOf(id)} has ${nameOfGift(made.gift)} for you`);
           notifyHiddenTab();
-          if (!agent.active) giftCard.offer(made.gift, nameOf(id));
+          if (agent.active) {
+            presents = [...presents, { from: nameOf(id), gift: made.gift }].slice(-10);
+            agent.tell({ text: `Take it with: take ${nameOfGift(made.gift)}` });
+          } else giftCard.offer(made.gift, nameOf(id));
         } else if (made.kind === 'signs') {
           const signs = made.signs.map((sign) => ({ ...sign, by: made.fresh ? id : '' }));
           if (!made.fresh) {
@@ -796,6 +802,8 @@ let building = '';
 let drawing = -1;
 /** Somebody put one end of a portal, and is walking to where the other goes. */
 let otherEnd = false;
+/** What others made for the agent that plays here */
+let presents: { from: string; gift: Gift }[] = [];
 
 /** Draws blocks, or moves the thing that's about to be placed. */
 function drawAt(event: PointerEvent) {
@@ -1220,10 +1228,15 @@ const surface: Surface = new Surface({
 });
 
 /** Lands or takes off. */
-function act() {
+function act(name = '') {
   if (!playing) return false;
+  if (name && !/^(land|take ?off|leave)$/i.test(name)) {
+    if (surface.active && surface.useThing(name)) return true;
+    const found = surface.active && surface.things.find(name, surface.planet, surface.pilot);
+    throw new Error(!found ? `There is no ${JSON.stringify(name)} on this planet.` : `${found.thing.name} is out of reach, or has nothing to use right now. Try: goto ${found.thing.name}`);
+  }
   if (surface.active) {
-    if (surface.useThing()) return true;
+    if (!name && surface.useThing()) return true;
     const ready = surface.atShip;
     surface.leave();
     return ready;
@@ -1265,6 +1278,16 @@ const agent = exposeToAgents({
   playing: () => playing,
   look,
   act,
+  travel: (to) => new Trip(goalOf(to), {
+    see: () => ({
+      planet: surface.active ? surface.planet : -1, alive: surface.active ? surface.phase !== 'foot' || surface.pilot.respawn <= 0 : ship.respawn <= 0,
+      busy: surface.active && surface.phase !== 'foot', ship, foot: surface.active ? surface.walking : null,
+    }),
+    toward: (x, y) => ({ dx: delta(ship.x, x), dy: delta(ship.y, y) }),
+    planet: (i) => PLANETS[i],
+    land: () => !surface.active && act('land'),
+    takeOff: () => surface.active && surface.atShip && act('leave'),
+  }),
   rocket: launchRocket,
   buy: (item) => surface.active && SHOP.some(({ id }) => id === item) && surface.buy(item as Upgrade),
   say,
@@ -1282,6 +1305,27 @@ const agent = exposeToAgents({
       if (!id) throw new Error(`There is no player called ${JSON.stringify(name)} here.`);
       connection?.sendMade({ kind: 'gift', gift }, id);
       return nameOfGift(gift);
+    },
+    take(name, dx, dy) {
+      const wanted = name.trim().toLowerCase();
+      const present = presents.findLast(({ gift }) => !wanted || nameOfGift(gift).toLowerCase() === wanted);
+      if (!present) throw new Error(presents.length ? `There is no such present. You have ${presents.map(({ gift }) => nameOfGift(gift)).join(', ')}.` : 'You have no presents.');
+      const { gift } = present;
+      if ('thing' in gift) surface.putThing(gift.thing, dx, dy);
+      else if ('ship' in gift) making.setShip(gift.ship);
+      else making.setGadget(gift.gadget);
+      presents = presents.filter((one) => one !== present);
+      return 'thing' in gift ? `${nameOfGift(gift)} is here.` : 'ship' in gift ? `You fly ${nameOfGift(gift)}.` : `You have ${nameOfGift(gift)}. Use it with "use".`;
+    },
+    inspect(name) {
+      const present = presents.findLast(({ gift }) => nameOfGift(gift).toLowerCase() === name.trim().toLowerCase());
+      const found = surface.active ? surface.things.find(name, surface.planet, surface.pilot) : undefined;
+      if (present && !('thing' in present.gift)) return { name, by: present.from, does: '', made: present.gift };
+      const thing = present && 'thing' in present.gift ? present.gift.thing : found?.thing;
+      if (!thing) throw new Error(`There is no ${JSON.stringify(name)} here.`);
+      const by = present?.from ?? found!.by;
+      if (thing.secret && by !== selfName) throw new Error(`${by || 'Its maker'} keeps a secret how ${thing.name} works. Try it out!`);
+      return { name: thing.name, by, does: describeThing(thing).join(' '), made: shortThing(thing) };
     },
     remove(name) {
       const found = surface.active && surface.things.find(name, surface.planet, surface.pilot);
@@ -1985,6 +2029,76 @@ function say(raw: string): boolean {
   return true;
 }
 
+/** What agents call places: `ship`, `relic`, `Verdia`, `space`, the name of a player or thing, or `{ x, y }` */
+function goalOf(to: unknown): Goal {
+  const here = surface.active ? surface.planet : -1;
+  const spot = (name: string, x: number, y: number, reach: number, size = 8): Goal => ({ name, planet: here, reach, at: () => ({ x, y, width: size, height: size }) });
+  if (typeof to === 'object' && to !== null) {
+    const { x, y } = to as { x: unknown; y: unknown };
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('Go where? A name, or "x" and "y".');
+    return spot(`${x}, ${y}`, x as number, y as number, here < 0 ? 40 : 8);
+  }
+  const text = String(to ?? '').trim();
+  const name = text.toLowerCase().replace(/^(my|the) (?=ship$|relic$)/, '');
+  const now = performance.now();
+  const planet = PLANETS.findIndex((one) => one.name.toLowerCase() === name);
+  if (planet >= 0) return { name: PLANETS[planet].name, planet, reach: 0 };
+  if (name === 'space') return { name, planet: -1, reach: 0 };
+  // Names first, so that nobody is hidden behind a word
+  const [id, player] = [...players].find(([, one]) => one.name.toLowerCase() === name) ?? [];
+  if (id && player) {
+    const landed = () => (isLanded(player, performance.now()) ? player.pilot : null);
+    if (!landed() && !isHere(player, now)) throw new Error(`${player.name} is away.`);
+    // They may take off and land somewhere else on the way.
+    return {
+      name: player.name,
+      get planet() {
+        return landed()?.planet ?? -1;
+      },
+      get reach() {
+        return landed() ? 22 : 110;
+      },
+      at() {
+        if (!players.has(id)) return null;
+        if (!landed()) return isHere(player, performance.now()) ? { ...remotePosition(player, performance.now()), width: 0, height: 0 } : null;
+        const pilot = landedPlayers().get(id)?.pilot ?? player.pilot!;
+        return { x: pilot.x, y: pilot.y, width: 7, height: 14 };
+      },
+    };
+  }
+  if (here >= 0) {
+    const seen = surface.view();
+    const { pilot } = seen;
+    const closest = <T extends { x: number; y: number }>(list: T[]) => [...list].sort((a, b) => Math.hypot(deltaX(pilot.x, a.x), a.y - pilot.y) - Math.hypot(deltaX(pilot.x, b.x), b.y - pilot.y))[0];
+    const thing = surface.things.find(text, here, pilot);
+    // Close enough to use it. It may move or change on the way.
+    if (thing) return { name: thing.thing.name, planet: here, reach: 5, at: () => surface.things.boxes(here).find((one) => one.id === thing.id) ?? null };
+    if (name === 'ship') return spot('your ship', seen.ship.x, seen.ship.y, 14);
+    if (name === 'relic') {
+      const { relic } = surface.view();
+      if (!relic) throw new Error('You have the relic of this planet already.');
+      // Whoever goes there should know what waits.
+      return { name: 'the relic', planet: here, reach: 5, at: () => ({ x: relic.x, y: relic.y, ...(surface.walking.guarded ? { width: 260, height: 90 } : { width: 8, height: 8 }) }) };
+    }
+    const chest = name === 'chest' && closest(seen.chests);
+    if (chest) return spot('the chest', chest.x, chest.y, 4);
+    if (name === 'crystals' && seen.satchel) return spot('your crystals', seen.satchel.x, seen.satchel.y, 6);
+  } else {
+    if (name === 'ship') throw new Error("You're in your ship.");
+    const kind = name.replace(/ crate$/, '');
+    const crate = crates
+      .flatMap((one, i) => (one.wait > 0 || (kind !== 'crate' && pickupOf(i) !== kind) ? [] : [{ i, round: one.round, ...crateSpot(i, one.round) }]))
+      .sort((a, b) => Math.hypot(delta(ship.x, a.x), delta(ship.y, a.y)) - Math.hypot(delta(ship.x, b.x), delta(ship.y, b.y)))[0];
+    if (crate) return { name: `the ${pickupOf(crate.i)} crate`, planet: -1, reach: 26, at: () => ({ x: crate.x, y: crate.y, width: 0, height: 0 }) };
+  }
+  const { quest } = making.view();
+  if (name === 'goal' && quest) {
+    if (quest.x === undefined) throw new Error(`The goal is ${JSON.stringify(quest.goal)}. You have to find out where that is.`);
+    return spot('the goal', quest.x, quest.y!, here < 0 ? 40 : 8);
+  }
+  throw new Error(`I don't know where ${JSON.stringify(text)} is. There are planets, space, players, ${here < 0 ? 'crate, rocket, boost and health' : 'things, ship, relic, chest and crystals'}, goal, and x y.`);
+}
+
 const MAP_WIDTH = 41;
 const MAP_HEIGHT = 25;
 
@@ -2034,6 +2148,7 @@ function look() {
     },
     arena: wild ? 'wild' : practising ? 'practice' : 'normal',
     players: [...others, ...enemyBot],
+    presents: presents.map(({ from, gift }) => ({ from, name: nameOfGift(gift), kind: Object.keys(gift)[0] })),
     quest: quest && { ...quest, ...(quest.x !== undefined ? toward(quest.x, quest.y!) : {}) },
     gadgetsAtYou: near(incoming.map(({ what, x, y, vx, vy }) => ({ what, ...toward(x, y), flying: degrees(Math.atan2(vy, vx)) })), seen ? 250 : 600, 12),
   };
@@ -2109,7 +2224,7 @@ function look() {
     shots: near(shots.map(({ x, y, vx, vy }) => ({ ...toward(x, y + 7), flying: degrees(Math.atan2(vy, vx)) })), 200, 10),
     signs: near(seen.signs.map(({ x, y, text }) => ({ text, ...toward(x, y) })), 260, 6),
     // What it's made of only for the closest ones, or this gets long
-    things: things.slice(0, closeThings).map(({ thing, ...one }, i) => (i < 3 ? { ...one, thing } : one)),
+    things: things.slice(0, closeThings).map(({ rows, ...one }, i) => (i < 3 ? { ...one, rows } : one)),
     // The rest is still there, too
     thingsFurtherAway: things.slice(closeThings).map(({ name, by, direction, distance }) => ({ name, by, direction, distance })),
     blocks: seen.blocks,

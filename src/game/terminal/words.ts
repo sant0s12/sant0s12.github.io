@@ -73,7 +73,8 @@ type View = {
   relic?: (Spot & { name: string }) | null;
   lostCrystals?: (Spot & { amount: number }) | null;
   creatures?: (Spot & { kind: string; hearts: number })[];
-  things?: (Spot & { name: string; by: string; look: string; usable: boolean; misses: string; says: string; does: string })[];
+  things?: (Spot & { name: string; by: string; look: string; usable: boolean; misses: string; says: string; solid: boolean })[];
+  presents?: { from: string; name: string; kind: string }[];
   thingsFurtherAway?: (Spot & { name: string; by: string })[];
   signs?: (Spot & { text: string })[];
   blocks?: number;
@@ -143,6 +144,7 @@ export function describe(seen: object): string {
   if (players.length) lines.push(...list('Players', players));
   else lines.push(!view.online ? 'Players: none, not connected' : view.connecting ? 'Players: connecting to somebody' : 'Players: nobody else yet');
 
+  lines.push(...list('Presents for you', view.presents?.map((one) => `${quote(one.name)} (${one.kind}) from ${one.from}, take it with: take ${one.name}`)));
   if (view.quest) {
     const { title, by, step, of, goal, direction, distance } = view.quest;
     lines.push(`Quest ${quote(title)} by ${by}: goal ${step} of ${of} is ${quote(goal)}${distance === undefined ? '' : `, ${at({ direction: direction!, distance })}`}`);
@@ -155,7 +157,7 @@ export function describe(seen: object): string {
   lines.push(...list('Bullets', view.bullets?.map(flying)), ...list('Shots at you', view.shots?.map(flying)));
   lines.push(...list('Creatures', view.creatures?.map((one) => `${one.kind}, ${count(one.hearts, 'heart')}, ${at(one)}`)));
   for (const one of view.things ?? []) {
-    lines.push(`Thing ${quote(one.name)}, ${at(one)}${one.by ? `, by ${one.by}` : ''}${one.look === 'start' ? '' : `, looks ${quote(one.look)}`}${one.says ? `, says ${quote(one.says)}` : ''}${one.misses ? `, ${one.misses.toUpperCase()}` : ''}${one.usable ? ', USE IT WITH act' : ''}: ${one.does}`);
+    lines.push(`Thing ${quote(one.name)}, ${at(one)}${one.by ? `, by ${one.by}` : ''}${one.look === 'start' ? '' : `, looks ${quote(one.look)}`}${one.says ? `, says ${quote(one.says)}` : ''}${one.misses ? `, ${one.misses.toUpperCase()}` : ''}${one.solid ? ', solid' : ''}${one.usable ? ', USE IT WITH act' : ''}`);
   }
   lines.push(...list('Things further away', view.thingsFurtherAway?.map((one) => `${quote(one.name)} ${at(one)}`)));
   lines.push(...list('Planets', view.planets?.map((one) => `${one.name} ${at(one)}${one.relicFound ? ' (relic found)' : ''}`)));
@@ -171,14 +173,22 @@ export function describe(seen: object): string {
 
 /** `drawing.txt name=Goldfish`, a JSON file, or JSON right away. `read` opens a file. */
 export function parseMaking(args: string[], read: (file: string) => string): Record<string, unknown> {
-  const text = args.join(' ').trim();
-  if (text.startsWith('{')) return JSON.parse(text);
+  const starts = args[0]?.trimStart().startsWith('{');
+  // Values can also follow after JSON.
+  const end = starts ? args.findLastIndex((arg) => !/^\w+=[^"]*$/.test(arg)) + 1 : args.length;
+  const text = args.slice(0, end).join(' ').trim();
+  if (starts) return addValues(JSON.parse(text), args.slice(end));
   if (text.startsWith('[')) return { rows: JSON.parse(text) };
   const [file, ...more] = args;
   if (!file) throw new Error('This needs a file with a drawing or JSON, or the JSON itself. See help.');
   const content = read(file);
   const data = content.trimStart().startsWith('{') ? JSON.parse(content) : { rows: content };
-  for (const part of more) {
+  return addValues(data, more);
+}
+
+/** `name=Goldfish dx=3` */
+function addValues(data: Record<string, unknown>, values: string[]) {
+  for (const part of values) {
     const [, name, value] = /^(\w+)=(.*)$/s.exec(part) ?? [];
     if (!name) throw new Error(`I don't know "${part}". Add values like name=Goldfish.`);
     data[name] = value !== '' && Number.isFinite(Number(value)) ? Number(value) : value;
@@ -191,6 +201,12 @@ export function parseGiving(args: string[], read: (file: string) => string): Rec
   const start = args.findIndex((arg, i) => i > 0 && (arg.trimStart().startsWith('{') || /\.\w+$/.test(arg)));
   if (start < 0) throw new Error('Say who it is for and what it is, like: give Bo trampoline.json');
   return { ...parseMaking(args.slice(start), read), to: args.slice(0, start).join(' ') };
+}
+
+/** `Hug cactus dx=3`: a present, and maybe where it goes */
+export function parseTaking(args: string[]): Record<string, unknown> {
+  const spots = args.filter((arg) => /^d[xy]=-?\d+$/.test(arg)).map((arg) => arg.split('='));
+  return { name: args.filter((arg) => !/^d[xy]=/.test(arg)).join(' '), ...Object.fromEntries(spots.map(([key, value]) => [key, Number(value)])) };
 }
 
 /** Quotes what others write, so it can't pass as part of the game's own text. */
